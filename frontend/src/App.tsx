@@ -155,17 +155,32 @@ export function App() {
   useEffect(() => {
     if (view !== "order-flow" && view !== "charts") return;
     setOrderFlow(null);
-    const socket = new WebSocket(
-      getWebSocketUrl(`/api/v1/order-flow/${market}/${symbol}/stream`),
-    );
-    socket.onmessage = (event) => {
+    let active = true;
+    const refresh = async () => {
       try {
-        setOrderFlow(JSON.parse(event.data) as OrderFlow);
+        const [book, analytics, liquidity] = await Promise.all([
+          getJson<Record<string, unknown>>(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/book?depth=100`)),
+          getJson<Record<string, unknown>>(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/analytics`)),
+          getJson<Record<string, unknown>>(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/liquidity`)),
+        ]);
+        if (!active) return;
+        setOrderFlow({
+          market,
+          symbol,
+          book: book as OrderFlow["book"],
+          analytics: analytics as unknown as OrderFlow["analytics"],
+          liquidity: liquidity as unknown as OrderFlow["liquidity"],
+        });
       } catch {
-        // Keep the last valid analytics snapshot.
+        // Keep the last valid REST snapshot.
       }
     };
-    return () => socket.close();
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [view, market, symbol]);
 
   const visibleTickers = useMemo(

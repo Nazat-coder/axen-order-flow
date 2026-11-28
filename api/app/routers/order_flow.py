@@ -28,6 +28,7 @@ async def order_book(market: str, symbol: str, depth: int = 20) -> dict:
     validate_market(market)
     symbol = validate_symbol(market, symbol)
     depth = max(1, min(depth, 100))
+    await service.refresh_rest(market, symbol)
     book = service.book(market, symbol)
     return {
         "market": market,
@@ -44,6 +45,7 @@ async def analytics(
 ) -> dict:
     validate_market(market)
     symbol = validate_symbol(market, symbol)
+    await service.refresh_rest(market, symbol)
     try:
         return {
             "market": market,

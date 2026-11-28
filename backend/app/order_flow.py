@@ -324,6 +324,18 @@ class OrderFlowService:
             response.raise_for_status()
             return response.json()
 
+    async def refresh_rest(self, market: Market, symbol: str) -> None:
+        try:
+            snapshot = await self.fetch_depth_snapshot(market, symbol)
+            self.book(market, symbol).initialize(snapshot)
+        except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+            logger.warning("Could not refresh order book for %s %s: %s", market, symbol, exc)
+
+        try:
+            await self.seed_trades(market, symbol)
+        except httpx.HTTPError as exc:
+            logger.warning("Could not refresh aggregate trades for %s %s: %s", market, symbol, exc)
+
     async def order_book_loop(self, market: Market, symbol: str) -> None:
         ws_base = self.settings.spot_ws_base if market == "spot" else self.settings.futures_ws_base
         stream = (

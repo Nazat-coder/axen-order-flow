@@ -1945,18 +1945,43 @@ export function LiveTradingChart() {
       setFlow(null);
       return;
     }
-    const socket = new WebSocket(
-      getWebSocketUrl(`/api/v1/order-flow/${market}/${symbol}/stream`),
-    );
-    socket.onmessage = (event) => {
+    let active = true;
+    setStreamState("connecting");
+    const refresh = async () => {
       try {
-        const update = JSON.parse(event.data) as FlowMessage;
-        if (update.market === market && update.symbol === symbol) setFlow(update);
-      } catch {
-        setStreamState("invalid order flow data");
+        const [book, analytics, liquidity] = await Promise.all([
+          fetch(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/book?depth=100`)).then((response) => {
+            if (!response.ok) throw new Error("Order book refresh failed");
+            return response.json();
+          }),
+          fetch(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/analytics`)).then((response) => {
+            if (!response.ok) throw new Error("Trade analytics refresh failed");
+            return response.json();
+          }),
+          fetch(getApiUrl(`/api/v1/order-flow/${market}/${symbol}/liquidity`)).then((response) => {
+            if (!response.ok) throw new Error("Liquidity refresh failed");
+            return response.json();
+          }),
+        ]);
+        if (!active) return;
+        setFlow({
+          market,
+          symbol,
+          book: book as FlowMessage["book"],
+          analytics: analytics as unknown as FlowMessage["analytics"],
+          liquidity: liquidity as unknown as FlowMessage["liquidity"],
+        });
+        setStreamState("live");
+      } catch (error) {
+        if (active) setStreamState(error instanceof Error ? error.message : "Order flow unavailable");
       }
     };
-    return () => socket.close();
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [market, symbol, dataSource]);
 
   function applySymbol(event: React.FormEvent) {
