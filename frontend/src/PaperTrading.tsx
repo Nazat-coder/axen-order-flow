@@ -61,7 +61,7 @@ async function request<T>(
 export function PaperTradingWorkspace() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState("public");
   const [market, setMarket] = useState<"spot" | "futures">("spot");
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
@@ -189,30 +189,6 @@ export function PaperTradingWorkspace() {
     } finally {
       setBusy(false);
     }
-  }
-
-  if (!token) {
-    return (
-      <section className="paper-workspace">
-        <header className="automation-header">
-          <div>
-            <p className="eyebrow">SIMULATED EXECUTION ONLY</p>
-            <h1>Paper Trading</h1>
-          </div>
-          <span className="execution-mode">LIVE TRADING DISABLED</span>
-        </header>
-        <form className="paper-login" onSubmit={(event) => void login(event)}>
-          <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-          <label>Password<input type="password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          <div className="paper-actions">
-            <button type="submit" disabled={busy}>Login</button>
-            <button type="button" disabled={busy} onClick={() => void register()}>Create account</button>
-          </div>
-          <p>Paper account access requires login. Password must be at least 12 characters to register.</p>
-          {message && <p role="status">{message}</p>}
-        </form>
-      </section>
-    );
   }
 
   return (

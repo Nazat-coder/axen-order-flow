@@ -10,10 +10,40 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import decode_access_token
 from app.database import get_db
-from app.models import RevokedToken, User
+from app.models import RevokedToken, Role, User
 
 
 bearer = HTTPBearer(auto_error=False)
+
+
+async def get_public_user(db: AsyncSession = Depends(get_db)) -> User:
+    result = await db.execute(
+        select(User)
+        .where(User.email == "public@axen.local")
+        .options(selectinload(User.role))
+    )
+    user = result.scalar_one_or_none()
+    if user is not None:
+        return user
+
+    role_result = await db.execute(select(Role).where(Role.name == "viewer"))
+    role = role_result.scalar_one_or_none()
+    if role is None:
+        role = Role(name="viewer")
+        db.add(role)
+        await db.flush()
+
+    user = User(
+        email="public@axen.local",
+        password_hash="not-used-public-account",
+        role_id=role.id,
+        is_active=True,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    await db.refresh(user, attribute_names=["role"])
+    return user
 
 
 async def get_access_token_payload(

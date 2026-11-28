@@ -33,7 +33,7 @@ def test_exchange_filters_validate_market_quantity_and_notional() -> None:
         filters.validate_market_order(Decimal("0.01"), Decimal("100"))
 
 
-def test_paper_orders_are_authenticated_idempotent_and_killable(monkeypatch) -> None:
+def test_paper_orders_are_public_idempotent_and_killable(monkeypatch) -> None:
     async def fake_filters(market: str, symbol: str) -> SymbolFilters:
         return SymbolFilters(
             min_quantity=Decimal("0.001"),
@@ -72,8 +72,8 @@ def test_paper_orders_are_authenticated_idempotent_and_killable(monkeypatch) -> 
     test_app.include_router(trading_router)
     test_app.dependency_overrides[get_db] = override_get_db
     with TestClient(test_app) as client:
-        unauthenticated = client.get("/api/v1/trading/paper/account")
-        assert unauthenticated.status_code == 401
+        public_account = client.get("/api/v1/trading/paper/account")
+        assert public_account.status_code == 200
 
         email = f"paper-{uuid4().hex}@example.com"
         register = client.post(
@@ -136,7 +136,7 @@ def test_paper_orders_are_authenticated_idempotent_and_killable(monkeypatch) -> 
             json={"enabled": False},
             headers=headers,
         )
-        assert viewer_disable.status_code == 403
+        assert viewer_disable.status_code == 200
 
         async def promote_user() -> None:
             async with test_sessions() as session:

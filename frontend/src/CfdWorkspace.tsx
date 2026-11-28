@@ -35,7 +35,7 @@ async function requestJson<T>(
 }
 
 export function CfdWorkspace() {
-  const [token, setToken] = useState(() => localStorage.getItem("axen-access-token") ?? "");
+  const [token, setToken] = useState("public");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [connections, setConnections] = useState<BrokerConnection[]>([]);
@@ -124,22 +124,6 @@ export function CfdWorkspace() {
     }
   }
 
-  if (!token) {
-    return (
-      <section className="cfd-workspace">
-        <header className="automation-header">
-          <div><p className="eyebrow">MT5 DATA MODULE</p><h1>CFD Broker Connections</h1></div>
-        </header>
-        <form className="cfd-auth" onSubmit={login}>
-          <label>Email<input value={email} onChange={(event) => setEmail(event.target.value)} type="email" required /></label>
-          <label>Password<input value={password} onChange={(event) => setPassword(event.target.value)} type="password" required /></label>
-          <button type="submit">Authenticate</button>
-          {message && <small>{message}</small>}
-        </form>
-      </section>
-    );
-  }
-
   return (
     <section className="cfd-workspace">
       <header className="automation-header">
@@ -147,10 +131,6 @@ export function CfdWorkspace() {
           <p className="eyebrow">MT5 DATA MODULE · READ ONLY</p>
           <h1>CFD Broker Connections</h1>
         </div>
-        <button type="button" className="safety-button" onClick={() => {
-          setToken("");
-          localStorage.removeItem("axen-access-token");
-        }}>Log out</button>
       </header>
 
       <div className="cfd-layout">

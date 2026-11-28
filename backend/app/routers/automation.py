@@ -12,7 +12,7 @@ from app.ai_analytics import MarketFeatures, analyze_market
 from app.automation import StrategyDefinition, backtest_ma
 from app.config import get_settings
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_public_user
 from app.models import Strategy, StrategySignal, StrategyVersion, Symbol, User
 from app.strategy_conditions import validate_expression
 from app.routers.market import service as market_service
@@ -285,7 +285,7 @@ async def strategy_templates() -> dict:
 @router.post("/strategies", status_code=status.HTTP_201_CREATED)
 async def create_strategy(
     request: StrategyRecordRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     strategy = Strategy(owner_id=user.id, name=request.name, status="disabled")
@@ -304,7 +304,7 @@ async def create_strategy(
 
 @router.get("/strategies")
 async def list_strategies(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     latest = (
@@ -338,7 +338,7 @@ async def list_strategies(
 async def update_strategy(
     strategy_id: int,
     request: StrategyRecordRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     strategy = await _owned_strategy(db, user.id, strategy_id)
@@ -359,7 +359,7 @@ async def update_strategy(
 @router.get("/strategies/{strategy_id}/versions")
 async def strategy_versions(
     strategy_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     strategy = await _owned_strategy(db, user.id, strategy_id)
@@ -384,7 +384,7 @@ async def strategy_versions(
 async def duplicate_strategy(
     strategy_id: int,
     request: DuplicateStrategyRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     original = await _owned_strategy(db, user.id, strategy_id)
@@ -412,7 +412,7 @@ async def duplicate_strategy(
 @router.post("/strategies/{strategy_id}/enable")
 async def enable_strategy(
     strategy_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     strategy = await _owned_strategy(db, user.id, strategy_id)
@@ -431,7 +431,7 @@ async def enable_strategy(
 @router.post("/strategies/{strategy_id}/disable")
 async def disable_strategy(
     strategy_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     strategy = await _owned_strategy(db, user.id, strategy_id)
@@ -444,7 +444,7 @@ async def disable_strategy(
 @router.delete("/strategies/{strategy_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_strategy(
     strategy_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     strategy = await _owned_strategy(db, user.id, strategy_id)
@@ -472,7 +472,7 @@ async def list_signals(
     symbol: str | None = Query(default=None, min_length=3, max_length=32),
     signal_status: Literal["provisional", "confirmed", "invalidated", "expired"] | None = None,
     limit: int = Query(default=100, ge=1, le=500),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     statement = (

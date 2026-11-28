@@ -211,7 +211,7 @@ export function AutomationWorkspace() {
   const [selectedStrategy, setSelectedStrategy] = useState<number | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState("public");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -471,29 +471,6 @@ export function AutomationWorkspace() {
     }
   }
 
-  if (!token) {
-    return (
-      <section className="automation-workspace">
-        <header className="automation-header">
-          <div>
-            <p className="eyebrow">AUTOMATION AND AI</p>
-            <h1>Strategy Lab</h1>
-          </div>
-          <span className="execution-mode">SIGNAL-ONLY · LIVE ORDERS DISABLED</span>
-        </header>
-        <form className="paper-login" onSubmit={(event) => void authenticate(event)}>
-          <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-          <label>Password<input type="password" required minLength={12} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          <div className="paper-actions">
-            <button type="submit" disabled={busy}>Log in</button>
-            <button type="button" disabled={busy} onClick={() => void registerAccount()}>Create account</button>
-          </div>
-          {message && <p role="status">{message}</p>}
-        </form>
-      </section>
-    );
-  }
-
   return (
     <section className="automation-workspace">
       <header className="automation-header">
@@ -501,9 +478,7 @@ export function AutomationWorkspace() {
           <p className="eyebrow">AUTOMATION AND AI</p>
           <h1>Strategy Lab</h1>
         </div>
-        <button type="button" className="safety-button" onClick={() => setToken("")}>
-          Signal-only · Log out
-        </button>
+        <span className="execution-mode">SIGNAL-ONLY · LIVE ORDERS DISABLED</span>
       </header>
 
       <div className="automation-grid">

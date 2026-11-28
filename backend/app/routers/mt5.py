@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_public_user
 from app.models import (
     BrokerConnection,
     BrokerSymbolMapping,
@@ -105,7 +105,7 @@ def _connection_payload(record: BrokerConnection) -> dict:
 async def create_connection(
     request: ConnectionRequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     connector_token_id = ""
     if request.connector_token is not None:
@@ -133,7 +133,7 @@ async def create_connection(
 @router.get("/connections")
 async def list_connections(
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     result = await db.execute(select(BrokerConnection).order_by(BrokerConnection.updated_at.desc()))
     return {"connections": [_connection_payload(record) for record in result.scalars().all()]}
@@ -143,7 +143,7 @@ async def list_connections(
 async def disconnect_connection(
     connection_id: str,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     record = await db.get(BrokerConnection, connection_id)
     if record is None:
@@ -265,7 +265,7 @@ async def put_mapping(
     connection_id: str,
     request: MappingRequest,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     record = await db.get(BrokerConnection, connection_id)
     if record is None:
@@ -322,7 +322,7 @@ async def list_latest_ticks(
     symbol: str | None = None,
     limit: int = 100,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     result = await db.execute(select(BrokerConnection))
     connections = result.scalars().all()
@@ -365,7 +365,7 @@ async def list_bars(
     timeframe: str = "M1",
     limit: int = 1000,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
 ) -> dict:
     if timeframe not in {
         "M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20",

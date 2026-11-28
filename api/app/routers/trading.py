@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_public_user
 from app.market import Market
 from app.models import (
     AuditLog,
@@ -112,7 +112,7 @@ async def _account(db: AsyncSession, user_id: int) -> PaperAccount:
 
 @router.get("/risk")
 async def risk_status(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     control_result = await db.execute(select(TradingControl).where(TradingControl.id == 1))
@@ -156,14 +156,9 @@ async def risk_status(
 @router.post("/risk/kill-switch")
 async def set_kill_switch(
     request: KillSwitchRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if not request.enabled and user.role.name not in {"admin", "operator"}:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only administrators or operators may disable the global kill switch",
-        )
     result = await db.execute(
         select(TradingControl).where(TradingControl.id == 1).with_for_update()
     )
@@ -189,7 +184,7 @@ async def set_kill_switch(
 @router.post("/paper/orders", status_code=status.HTTP_201_CREATED)
 async def submit_paper_order(
     request: PaperOrderRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     if not settings.paper_trading_enabled:
@@ -399,7 +394,7 @@ async def submit_paper_order(
 @router.get("/paper/orders")
 async def list_paper_orders(
     limit: int = Query(default=100, ge=1, le=500),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     result = await db.execute(
@@ -413,7 +408,7 @@ async def list_paper_orders(
 
 @router.get("/paper/account")
 async def paper_account(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     result = await db.execute(select(PaperAccount).where(PaperAccount.user_id == user.id))
@@ -427,7 +422,7 @@ async def paper_account(
 
 @router.get("/paper/positions")
 async def paper_positions(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     result = await db.execute(
@@ -453,7 +448,7 @@ async def paper_positions(
 
 @router.post("/paper/reconcile")
 async def reconcile_paper_positions(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_public_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     result = await db.execute(
