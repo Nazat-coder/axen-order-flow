@@ -1,0 +1,2 @@
+MetaTrader5>=5.0.4861
+httpx==0.28.1

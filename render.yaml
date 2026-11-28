@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: axen-order-flow-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: axen-order-flow-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: '["https://axen-order-flow.vercel.app"]'
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: PAPER_TRADING_ENABLED
+        value: "true"
+
+databases:
+  - name: axen-order-flow-db
+    databaseName: axen
+    user: axen

@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+node_modules/
+dist/
+.env
+deployment/.env
+deployment/certs/
+*.db
+*.log
+dist/
+.vercel

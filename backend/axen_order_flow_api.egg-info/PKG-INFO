@@ -1,0 +1,28 @@
+Metadata-Version: 2.4
+Name: axen-order-flow-api
+Version: 0.1.0
+Summary: AXEN Order Flow PRO backend
+Requires-Python: >=3.12
+Requires-Dist: fastapi==0.165.0
+Requires-Dist: uvicorn[standard]==0.34.0
+Requires-Dist: pydantic==2.10.4
+Requires-Dist: pydantic-settings==2.7.1
+Requires-Dist: SQLAlchemy==2.0.36
+Requires-Dist: alembic==1.14.0
+Requires-Dist: asyncpg==0.30.0
+Requires-Dist: psycopg[binary]==3.2.3
+Requires-Dist: aiosqlite==0.20.0
+Requires-Dist: redis==5.2.1
+Requires-Dist: httpx==0.28.1
+Requires-Dist: httpx2
+Requires-Dist: cryptography==50.0.2
+Requires-Dist: PyJWT[crypto]==2.15.1
+Requires-Dist: passlib[bcrypt]==1.7.4
+Requires-Dist: structlog==24.4.0
+Requires-Dist: websockets==14.1
+Provides-Extra: dev
+Requires-Dist: pytest==9.2.0; extra == "dev"
+Requires-Dist: pytest-asyncio==1.5.0; extra == "dev"
+Requires-Dist: pytest-cov==6.0.0; extra == "dev"
+Requires-Dist: ruff==0.8.4; extra == "dev"
+Requires-Dist: mypy==1.14.0; extra == "dev"

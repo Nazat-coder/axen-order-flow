@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import {
+  calculateVolumeProfileLevels,
+  calculateFixedRangeVolumeProfile,
+  calculateMovingAverage,
+  calculateVWAP,
+  findNakedPocLevels,
+  getUtcPeriodBounds,
+  selectVolumeProfileWindow,
+  type IndicatorCandle,
+} from "./indicators";
+import type { FootprintBar } from "./footprint";
+
+const candles: IndicatorCandle[] = [
+  { time: 0, open: 9, high: 12, low: 8, close: 10, volume: 2 },
+  { time: 60, open: 12, high: 15, low: 11, close: 13, volume: 1 },
+  { time: 120, open: 17, high: 20, low: 14, close: 18, volume: 3 },
+];
+
+describe("chart indicators", () => {
+  it("calculates session VWAP from candle typical price and volume", () => {
+    expect(calculateVWAP(candles).map(({ value }) => value)).toEqual([
+      10,
+      11,
+      85 / 6,
+    ]);
+  });
+
+  it("calculates selected moving-average variants after their warm-up period", () => {
+    expect(calculateMovingAverage(candles, "SMA", 2)).toEqual([
+      { time: 60, value: 11.5 },
+      { time: 120, value: 15.5 },
+    ]);
+    const ema = calculateMovingAverage(candles, "EMA", 2).map(({ value }) => value);
+    expect(ema[0]).toBeCloseTo(11.5);
+    expect(ema[1]).toBeCloseTo(15.833333333333334);
+    expect(calculateMovingAverage(candles, "WMA", 5)).toEqual([]);
+  });
+
+  it("calculates volume-weighted, Wilder, and Hull moving averages", () => {
+    expect(calculateMovingAverage(candles, "VWMA", 2).map(({ value }) => value)).toEqual([
+      11,
+      16.75,
+    ]);
+    expect(calculateMovingAverage(candles, "RMA", 2).map(({ value }) => value)).toEqual([
+      11.5,
+      14.75,
+    ]);
+
+    const extended = [
+      ...candles,
+      { time: 180, open: 18, high: 18, low: 16, close: 16, volume: 4 },
+      { time: 240, open: 16, high: 20, low: 16, close: 20, volume: 5 },
+    ];
+    const hma = calculateMovingAverage(extended, "HMA", 3);
+    expect(hma).toHaveLength(2);
+    expect(hma[0].value).toBeCloseTo(17.5556, 3);
+    expect(hma[1].value).toBeCloseTo(19.7222, 3);
+  });
+
+  it("aggregates FRVP levels inclusively and accepts reversed endpoints", () => {
+    const bars: FootprintBar[] = [
+      {
+        time: 60,
+        buy: 4,
+        sell: 2,
+        delta: 2,
+        levels: [{ price: 100, buy: 4, sell: 0 }, { price: 101, buy: 0, sell: 2 }],
+      },
+      {
+        time: 120,
+        buy: 3,
+        sell: 1,
+        delta: 2,
+        levels: [{ price: 100, buy: 1, sell: 1 }, { price: 102, buy: 2, sell: 0 }],
+      },
+      {
+        time: 180,
+        buy: 9,
+        sell: 0,
+        delta: 9,
+        levels: [{ price: 100, buy: 9, sell: 0 }],
+      },
+    ];
+
+    expect(calculateFixedRangeVolumeProfile(bars, 120, 60).levels).toEqual([
+      { price: 100, buy: 5, sell: 1, volume: 6, delta: 4 },
+      { price: 101, buy: 0, sell: 2, volume: 2, delta: -2 },
+      { price: 102, buy: 2, sell: 0, volume: 2, delta: 2 },
+    ]);
+  });
+
+  it("fills missing trade levels from candle volume and marks the profile estimated", () => {
+    const profile = calculateFixedRangeVolumeProfile([], 60, 60, [candles[1]]);
+
+    expect(profile.estimated).toBe(true);
+    expect(profile.levels.reduce((total, level) => total + level.volume, 0)).toBeCloseTo(1);
+  });
+
+  it("calculates POC, value area, and local high/low volume nodes", () => {
+    const profile = [10, 30, 5, 20, 10].map((volume, index) => ({
+      price: 10 + index,
+      buy: volume,
+      sell: 0,
+      volume,
+      delta: volume,
+    }));
+    const levels = calculateVolumeProfileLevels(profile);
+
+    expect(levels && {
+      poc: levels.poc.price,
+      vah: levels.vah.price,
+      val: levels.val.price,
+      hvn: levels.highVolumeNodes.map((level) => level.price),
+      lvn: levels.lowVolumeNodes.map((level) => level.price),
+    }).toEqual({ poc: 11, vah: 13, val: 10, hvn: [11, 13], lvn: [12] });
+  });
+
+  it("keeps the profile window centered around the current price", () => {
+    const profile = Array.from({ length: 10 }, (_, price) => ({
+      price,
+      buy: 1,
+      sell: 0,
+      volume: 1,
+      delta: 1,
+    }));
+
+    expect(selectVolumeProfileWindow(profile, 8, 5).map((level) => level.price)).toEqual([
+      9, 8, 7, 6, 5,
+    ]);
+  });
+
+  it("uses UTC period boundaries and keeps untested POCs naked", () => {
+    const time = Date.UTC(2025, 3, 9, 12) / 1000;
+    expect(getUtcPeriodBounds(time, "week")).toEqual({
+      start: Date.UTC(2025, 3, 7) / 1000,
+      end: Date.UTC(2025, 3, 14) / 1000 - 1,
+    });
+    expect(getUtcPeriodBounds(time, "month")).toEqual({
+      start: Date.UTC(2025, 3, 1) / 1000,
+      end: Date.UTC(2025, 4, 1) / 1000 - 1,
+    });
+    expect(findNakedPocLevels(
+      [{ price: 100, endTime: 10 }, { price: 102, endTime: 10 }],
+      [{ ...candles[1], time: 11, low: 99, high: 101 }],
+    )).toEqual([102]);
+  });
+
+  it("keeps candle-estimated profiles usable for sub-dollar symbols", () => {
+    const profile = calculateFixedRangeVolumeProfile([], 60, 60, [{
+      time: 60,
+      open: 0.1,
+      high: 0.16,
+      low: 0.09,
+      close: 0.14,
+      volume: 10,
+    }]);
+
+    expect(profile.estimated).toBe(true);
+    expect(profile.levels.length).toBeGreaterThan(1);
+    expect(profile.levels.every((level) => level.price > 0)).toBe(true);
+    expect(profile.levels.reduce((total, level) => total + level.volume, 0)).toBeCloseTo(10);
+  });
+});
