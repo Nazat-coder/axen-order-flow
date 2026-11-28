@@ -1039,7 +1039,9 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
   const [flow, setFlow] = useState<FlowMessage | null>(null);
   const [chartTrades, setChartTrades] = useState<Trade[]>([]);
   const [streamState, setStreamState] = useState("connecting");
-  const [heatmapEnabled, setHeatmapEnabled] = useState(true);
+  const [heatmapEnabled, setHeatmapEnabled] = useState(
+    () => !window.matchMedia("(max-width: 650px)").matches,
+  );
   const [chartMode, setChartMode] = useState<"footprint" | "candles">("candles");
   const [footprintMode, setFootprintMode] = useState<FootprintDisplayMode>("pro");
   const [showPoc, setShowPoc] = useState(true);
@@ -1808,6 +1810,7 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
       };
     }
 
+    const isCompactViewport = window.matchMedia("(max-width: 650px)").matches;
     const pollingTimer = dataSource === "binance" && !isSecondInterval
       ? window.setInterval(() => {
           if (!active) return;
@@ -1860,7 +1863,7 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               console.error("Failed to refresh Binance candles", error);
               setStreamState("reconnecting");
             });
-        }, 1_000)
+        }, isCompactViewport ? 5_000 : 1_000)
       : null;
 
     return () => {
@@ -1901,6 +1904,7 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     if (!interval.endsWith("s")) return;
     let active = true;
     let requestInFlight = false;
+    const isCompactViewport = window.matchMedia("(max-width: 650px)").matches;
     const pollForTrades = async () => {
       if (
         !active ||
@@ -1937,7 +1941,7 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     };
     const timer = window.setInterval(() => {
       void pollForTrades();
-    }, 1_000);
+    }, isCompactViewport ? 5_000 : 1_000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -1981,7 +1985,11 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
       }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 3000);
+    const isCompactViewport = window.matchMedia("(max-width: 650px)").matches;
+    const timer = window.setInterval(
+      () => void refresh(),
+      isCompactViewport ? 8_000 : 3_000,
+    );
     return () => {
       active = false;
       window.clearInterval(timer);
