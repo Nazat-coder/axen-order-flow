@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "sqlite+aiosqlite:///./axen.db"
     redis_url: str = "redis://127.0.0.1:6379/0"
+    market_data_shared_state_enabled: bool = False
+    market_data_collector_lease_seconds: int = Field(default=30, ge=10, le=300)
+    market_data_archive_retention_days: int = Field(default=7, ge=1, le=365)
+    market_data_archive_batch_size: int = Field(default=250, ge=1, le=5_000)
+    market_data_archive_queue_size: int = Field(default=20_000, ge=100, le=100_000)
+    market_data_archive_flush_interval_seconds: float = Field(default=0.25, gt=0, le=10)
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30

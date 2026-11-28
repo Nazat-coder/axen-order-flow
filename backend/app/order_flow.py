@@ -10,10 +10,13 @@ from typing import Literal
 import httpx
 import websockets
 from fastapi import WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 from websockets.exceptions import WebSocketException
 
 from app.config import get_settings
 from app.liquidity import LiquidityHeatmap
+from app.market_data_archive import MarketDataArchive
+from app.order_flow_coordination import OrderFlowCoordination
 
 
 Market = Literal["spot", "futures"]
@@ -21,6 +24,7 @@ logger = logging.getLogger(__name__)
 MAX_BOOK_LEVELS = 5_000
 MAX_FOOTPRINT_BARS = 120
 MAX_VOLUME_PROFILE_LEVELS = 20_000
+MAX_SHARED_SNAPSHOT_AGE_SECONDS = 15
 
 
 def dec(value: object) -> Decimal:
@@ -250,15 +254,24 @@ class TradeAnalytics:
 
 
 class OrderFlowService:
-    def __init__(self) -> None:
+    def __init__(self, archive: MarketDataArchive | None = None) -> None:
         self.settings = get_settings()
+        self.archive = archive or MarketDataArchive()
         self.books: dict[tuple[Market, str], OrderBookEngine] = {}
         self.analytics: dict[tuple[Market, str], TradeAnalytics] = {}
         self.tasks: set[asyncio.Task] = set()
         self.running = False
+        self.collecting = False
         self.connections: dict[WebSocket, tuple[Market, str]] = {}
         self.heatmaps: dict[tuple[Market, str], LiquidityHeatmap] = {}
         self.last_broadcast: dict[tuple[Market, str], float] = {}
+        self.shared_snapshots: dict[tuple[Market, str], dict] = {}
+        self.coordinator: OrderFlowCoordination | None = None
+        self.supervisor_task: asyncio.Task | None = None
+        self.shared_listener_task: asyncio.Task | None = None
+        self.last_shared_state_error: str | None = None
+        self.depth_gap_count = 0
+        self.last_depth_gap_at: str | None = None
 
     def key(self, market: Market, symbol: str) -> tuple[Market, str]:
         return market, symbol.upper()
@@ -280,28 +293,176 @@ class OrderFlowService:
         return self.heatmaps.setdefault(key, LiquidityHeatmap())
 
     def snapshot_for(self, market: Market, symbol: str) -> dict:
+        shared = self.shared_snapshots.get(self.key(market, symbol))
+        if shared is not None and not self.collecting:
+            return {
+                "book": shared["book"],
+                "analytics": shared["analytics"],
+                "liquidity": shared["liquidity"],
+            }
         return {
             "book": self.book(market, symbol).snapshot(depth=100),
             "analytics": self.analytics_for(market, symbol).snapshot(),
             "liquidity": self.heatmap(market, symbol).snapshot(),
         }
 
+    def snapshot_payload(self, market: Market, symbol: str) -> dict:
+        if self.coordinator is not None and not self.collecting:
+            shared = self.shared_snapshots.get(self.key(market, symbol))
+            if shared is not None:
+                return shared
+        return {
+            "market": market,
+            "symbol": symbol.upper(),
+            "published_at_utc": datetime.now(UTC).isoformat(),
+            **self.snapshot_for(market, symbol),
+        }
+
+    def shared_snapshot_age_seconds(self, market: str, symbol: str) -> float | None:
+        snapshot = self.shared_snapshots.get(self.key(market, symbol))
+        if snapshot is None or not snapshot.get("published_at_utc"):
+            return None
+        try:
+            published_at = datetime.fromisoformat(snapshot["published_at_utc"])
+        except (TypeError, ValueError):
+            return None
+        return max(0.0, (datetime.now(UTC) - published_at).total_seconds())
+
+    def has_fresh_shared_snapshot(self, market: str, symbol: str) -> bool:
+        age = self.shared_snapshot_age_seconds(market, symbol)
+        return age is not None and age <= MAX_SHARED_SNAPSHOT_AGE_SECONDS
+
     def rest_base(self, market: Market) -> str:
         return self.settings.spot_rest_base if market == "spot" else self.settings.futures_rest_base
 
     async def start(self) -> None:
+        if self.running:
+            return
+        await self.archive.start()
         self.running = True
+        if self.settings.market_data_shared_state_enabled:
+            self.collecting = False
+            self.coordinator = OrderFlowCoordination(
+                self.settings.redis_url,
+                self.settings.market_data_collector_lease_seconds,
+            )
+            try:
+                await self.coordinator.connect()
+                await self._load_shared_snapshots()
+            except RedisError:
+                self.running = False
+                await self.archive.stop()
+                await self.coordinator.close()
+                self.coordinator = None
+                raise
+            self.shared_listener_task = asyncio.create_task(
+                self._shared_snapshot_listener(),
+                name="order-flow-shared-snapshots",
+            )
+            self.supervisor_task = asyncio.create_task(
+                self._collector_supervisor(),
+                name="order-flow-collector-supervisor",
+            )
+            return
+        self.collecting = True
+        self._start_collector_tasks()
+
+    def _start_collector_tasks(self) -> None:
         for market in ("spot", "futures"):
             for symbol in self.settings.symbols_for_market(market):
                 self.tasks.add(asyncio.create_task(self.order_book_loop(market, symbol)))
                 self.tasks.add(asyncio.create_task(self.aggregated_trade_loop(market, symbol)))
 
-    async def stop(self) -> None:
-        self.running = False
+    async def _stop_collector_tasks(self) -> None:
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks.clear()
+
+    async def stop(self) -> None:
+        self.running = False
+        for task in (self.supervisor_task, self.shared_listener_task):
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(
+            *(
+                task
+                for task in (self.supervisor_task, self.shared_listener_task)
+                if task is not None
+            ),
+            return_exceptions=True,
+        )
+        self.supervisor_task = None
+        self.shared_listener_task = None
+        await self._stop_collector_tasks()
+        if self.coordinator is not None:
+            try:
+                if self.collecting:
+                    await self.coordinator.release_lease()
+            except RedisError:
+                logger.exception("Could not release order-flow collector lease")
+            await self.coordinator.close()
+            self.coordinator = None
+        self.collecting = False
+        await self.archive.stop()
+
+    async def _load_shared_snapshots(self) -> None:
+        if self.coordinator is None:
+            return
+        for market in ("spot", "futures"):
+            for symbol in self.settings.symbols_for_market(market):
+                snapshot = await self.coordinator.load_snapshot(market, symbol)
+                if snapshot is not None:
+                    self.shared_snapshots[self.key(market, symbol)] = snapshot
+
+    async def _collector_supervisor(self) -> None:
+        if self.coordinator is None:
+            return
+        poll_seconds = max(
+            1,
+            self.settings.market_data_collector_lease_seconds // 3,
+        )
+        while self.running:
+            try:
+                if self.collecting:
+                    if not await self.coordinator.renew_lease():
+                        self.collecting = False
+                        await self._stop_collector_tasks()
+                        logger.warning("Lost order-flow collector lease")
+                elif await self.coordinator.try_acquire_lease():
+                    self.collecting = True
+                    self._start_collector_tasks()
+                    logger.info("Acquired order-flow collector lease")
+                self.last_shared_state_error = None
+            except RedisError as exc:
+                self.last_shared_state_error = type(exc).__name__
+                logger.exception("Order-flow Redis coordination failed")
+                if self.collecting:
+                    self.collecting = False
+                    await self._stop_collector_tasks()
+            await asyncio.sleep(poll_seconds)
+
+    async def _shared_snapshot_listener(self) -> None:
+        while self.running and self.coordinator is not None:
+            try:
+                async for payload in self.coordinator.listen_for_snapshots():
+                    if not self.running:
+                        return
+                    if not isinstance(payload, dict):
+                        continue
+                    market = payload.get("market")
+                    symbol = payload.get("symbol")
+                    if market not in ("spot", "futures") or not isinstance(symbol, str):
+                        continue
+                    key = self.key(market, symbol)
+                    self.shared_snapshots[key] = payload
+                    if not self.collecting:
+                        await self.broadcast_local(payload)
+                self.last_shared_state_error = None
+            except RedisError as exc:
+                self.last_shared_state_error = type(exc).__name__
+                logger.exception("Order-flow shared snapshot subscription failed")
+                await asyncio.sleep(1)
 
     async def seed_trades(self, market: Market, symbol: str) -> None:
         rest = self.rest_base(market)
@@ -312,7 +473,14 @@ class OrderFlowService:
             payload = response.json()
         analytics = self.analytics_for(market, symbol)
         for trade in payload:
-            analytics.add_trade(normalize_aggregate_trade(market, trade))
+            normalized = normalize_aggregate_trade(market, trade)
+            await self.archive.record_aggregate_trade(
+                market,
+                symbol,
+                trade,
+                normalized,
+            )
+            analytics.add_trade(normalized)
 
     async def fetch_depth_snapshot(self, market: Market, symbol: str) -> dict:
         path = "api/v3/depth" if market == "spot" else "fapi/v1/depth"
@@ -322,7 +490,9 @@ class OrderFlowService:
                 params={"symbol": symbol.upper(), "limit": 100},
             )
             response.raise_for_status()
-            return response.json()
+            payload = response.json()
+        await self.archive.record_depth_snapshot(market, symbol, payload)
+        return payload
 
     async def refresh_rest(self, market: Market, symbol: str) -> None:
         try:
@@ -361,6 +531,17 @@ class OrderFlowService:
                                 if not snapshot_task.done():
                                     continue
                                 snapshot = await snapshot_task
+                                await self.archive.record_depth_snapshot(
+                                    market,
+                                    symbol,
+                                    snapshot,
+                                )
+                                for buffered_update in buffered_updates:
+                                    await self.archive.record_depth_diff(
+                                        market,
+                                        symbol,
+                                        buffered_update,
+                                    )
                                 book.initialize(snapshot)
 
                             if not book.synced:
@@ -371,10 +552,33 @@ class OrderFlowService:
                                 if synchronized is None:
                                     continue
                                 if not synchronized:
+                                    if buffered_updates:
+                                        await self.archive.record_depth_gap(
+                                            market,
+                                            symbol,
+                                            book.last_update_id,
+                                            buffered_updates[0],
+                                        )
+                                        self.depth_gap_count += 1
+                                        self.last_depth_gap_at = datetime.now(UTC).isoformat()
                                     break
                                 buffered_updates.clear()
-                            elif not book.apply_diff(payload):
-                                break
+                            else:
+                                await self.archive.record_depth_diff(
+                                    market,
+                                    symbol,
+                                    payload,
+                                )
+                                if not book.apply_diff(payload):
+                                    await self.archive.record_depth_gap(
+                                        market,
+                                        symbol,
+                                        book.last_update_id,
+                                        payload,
+                                    )
+                                    self.depth_gap_count += 1
+                                    self.last_depth_gap_at = datetime.now(UTC).isoformat()
+                                    break
 
                             book_snapshot = book.snapshot(depth=100)
                             self.heatmap(market, symbol).add_snapshot(
@@ -392,6 +596,7 @@ class OrderFlowService:
                     if not book.synced:
                         await asyncio.sleep(1)
             except (
+                RedisError,
                 httpx.HTTPError,
                 WebSocketException,
                 OSError,
@@ -436,9 +641,15 @@ class OrderFlowService:
                                 exc,
                             )
                             continue
+                        await self.archive.record_aggregate_trade(
+                            market,
+                            symbol,
+                            payload,
+                            trade,
+                        )
                         self.analytics_for(market, symbol).add_trade(trade)
                         await self.broadcast(market, symbol)
-            except (WebSocketException, OSError, asyncio.TimeoutError) as exc:
+            except (RedisError, WebSocketException, OSError, asyncio.TimeoutError) as exc:
                 logger.warning(
                     "Aggregate-trade stream reconnecting for %s %s: %s",
                     market,
@@ -448,20 +659,24 @@ class OrderFlowService:
                 await asyncio.sleep(2)
 
     async def broadcast(self, market: Market, symbol: str) -> None:
-        if not self.connections:
-            return
         key = self.key(market, symbol)
         now = time.monotonic()
         if now - self.last_broadcast.get(key, 0) < 0.25:
             return
         self.last_broadcast[key] = now
-        payload = {
-            "market": market,
-            "symbol": symbol.upper(),
-            "book": self.book(market, symbol).snapshot(),
-            "analytics": self.analytics_for(market, symbol).snapshot(),
-            "liquidity": self.heatmap(market, symbol).snapshot(),
-        }
+        payload = self.snapshot_payload(market, symbol)
+        if self.coordinator is not None and self.collecting:
+            try:
+                await self.coordinator.publish_snapshot(payload)
+            except RedisError as exc:
+                self.last_shared_state_error = type(exc).__name__
+                logger.exception("Could not publish shared order-flow snapshot")
+                raise
+        self.shared_snapshots[key] = payload
+        await self.broadcast_local(payload)
+
+    async def broadcast_local(self, payload: dict) -> None:
+        key = self.key(str(payload["market"]), str(payload["symbol"]))
         stale = []
         for connection, subscription in self.connections.items():
             if subscription != key:

@@ -5,6 +5,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     BigInteger,
@@ -370,3 +371,40 @@ class MarketDepthSnapshot(Base):
     depth: Mapped[dict] = mapped_column(JSON, nullable=False)
     ingestion_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     source_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class MarketDataEvent(Base):
+    __tablename__ = "market_data_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider",
+            "market",
+            "symbol",
+            "event_type",
+            "event_key",
+            name="uq_market_data_event_identity",
+        ),
+        Index(
+            "ix_market_data_events_market_symbol_time",
+            "market",
+            "symbol",
+            "received_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(ID_TYPE, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    market: Mapped[str] = mapped_column(String(16), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    event_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    source_timestamp_ms: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    sequence_start: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    sequence_end: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+        index=True,
+    )
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)

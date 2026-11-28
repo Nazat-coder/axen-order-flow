@@ -43,6 +43,7 @@ services:
       APP_ENV: production
       DATABASE_URL: postgresql+asyncpg://axen:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in deployment/.env}@postgres:5432/axen
       REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in deployment/.env}@redis:6379/0
+      MARKET_DATA_SHARED_STATE_ENABLED: "true"
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in deployment/.env}
       CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS as a JSON array in deployment/.env}
       LIVE_TRADING_ENABLED: "false"

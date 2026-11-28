@@ -1,4 +1,5 @@
 import hashlib
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -18,6 +19,7 @@ from app.models import (
     CanonicalInstrument,
     MarketBar,
     MarketDepthSnapshot,
+    MarketDataEvent,
     MarketTick,
     User,
 )
@@ -101,6 +103,36 @@ def _connection_payload(record: BrokerConnection) -> dict:
     }
 
 
+def _archive_event(
+    provider: str,
+    connection_id: str,
+    broker_symbol: str,
+    event_type: str,
+    source_timestamp: datetime,
+    payload: dict,
+) -> MarketDataEvent:
+    normalized_time = (
+        source_timestamp.replace(tzinfo=UTC)
+        if source_timestamp.tzinfo is None
+        else source_timestamp.astimezone(UTC)
+    )
+    encoded_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    fingerprint = hashlib.sha256(encoded_payload.encode("utf-8")).hexdigest()
+    return MarketDataEvent(
+        provider=provider,
+        market="cfd",
+        symbol=broker_symbol.upper(),
+        event_type=event_type,
+        event_key=f"{connection_id}:{normalized_time.isoformat()}:{fingerprint}",
+        source_timestamp_ms=int(normalized_time.timestamp() * 1000),
+        payload={
+            "connection_id": connection_id,
+            "volume_semantics": "broker_tick_or_real_volume",
+            "data": payload,
+        },
+    )
+
+
 @router.post("/connections", status_code=201)
 async def create_connection(
     request: ConnectionRequest,
@@ -182,6 +214,21 @@ async def ingest_tick(
         source_timestamp=tick["source_timestamp"],
         source_metadata=request.source_metadata,
     ))
+    db.add(_archive_event(
+        provider=record.broker_id,
+        connection_id=connection_id,
+        broker_symbol=request.broker_symbol,
+        event_type="mt5_tick",
+        source_timestamp=tick["source_timestamp"],
+        payload={
+            "bid": tick["bid"],
+            "ask": tick["ask"],
+            "last": tick["last"],
+            "tick_volume": request.volume,
+            "real_volume": request.volume_real,
+            "source_metadata": request.source_metadata,
+        },
+    ))
     record.status = "connected"
     record.last_success_at = datetime.now(UTC)
     try:
@@ -226,6 +273,23 @@ async def ingest_bars(
                     source_timestamp=bar["source_timestamp"],
                     source_metadata=request.source_metadata,
                 ))
+                db.add(_archive_event(
+                    provider=record.broker_id,
+                    connection_id=connection_id,
+                    broker_symbol=request.broker_symbol,
+                    event_type="mt5_bar",
+                    source_timestamp=bar["source_timestamp"],
+                    payload={
+                        "timeframe": bar["timeframe"],
+                        "open": bar["open"],
+                        "high": bar["high"],
+                        "low": bar["low"],
+                        "close": bar["close"],
+                        "tick_volume": bar["tick_volume"],
+                        "real_volume": request.real_volume,
+                        "source_metadata": request.source_metadata,
+                    },
+                ))
                 await db.flush()
             accepted += 1
         except IntegrityError:
@@ -249,12 +313,28 @@ async def ingest_depth(
         raise HTTPException(status_code=404, detail="Broker connection not found")
     if not _connector_authorized(record, x_connector_token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Connector not authorized")
+    normalized_time = request.source_timestamp
+    if normalized_time.tzinfo is None:
+        normalized_time = normalized_time.replace(tzinfo=UTC)
+    else:
+        normalized_time = normalized_time.astimezone(UTC)
     db.add(MarketDepthSnapshot(
         broker_connection_id=connection_id,
         broker_symbol=request.broker_symbol.upper(),
-        source_timestamp=request.source_timestamp,
+        source_timestamp=normalized_time,
         depth=request.depth,
         source_metadata=request.source_metadata,
+    ))
+    db.add(_archive_event(
+        provider=record.broker_id,
+        connection_id=connection_id,
+        broker_symbol=request.broker_symbol,
+        event_type="mt5_depth_snapshot",
+        source_timestamp=normalized_time,
+        payload={
+            "depth": request.depth,
+            "source_metadata": request.source_metadata,
+        },
     ))
     await db.commit()
     return {"accepted": True}

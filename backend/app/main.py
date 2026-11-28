@@ -10,6 +10,7 @@ from time import monotonic
 from starlette.middleware.base import BaseHTTPMiddleware
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.database import SessionLocal, engine
@@ -35,15 +36,18 @@ async def lifespan(app: FastAPI):
             session.add(Role(name="viewer"))
             await session.commit()
     start_market_services = settings.app_env != "test"
-    if start_market_services:
-        await market_service.start()
-        await order_flow_service.start()
+    await order_flow_service.archive.start()
     try:
+        if start_market_services:
+            await order_flow_service.start()
+            await market_service.start()
         yield
     finally:
         if start_market_services:
-            await order_flow_service.stop()
             await market_service.stop()
+            await order_flow_service.stop()
+        else:
+            await order_flow_service.archive.stop()
 
 
 app = FastAPI(
@@ -128,9 +132,25 @@ async def ready() -> dict:
             status_code=503,
             content={"status": "not_ready", "database": "unavailable"},
         )
+    if settings.market_data_shared_state_enabled:
+        try:
+            coordinator = order_flow_service.coordinator
+            if coordinator is None:
+                raise RedisError("Order-flow Redis coordinator is not initialized")
+            await coordinator.redis.ping()
+            if order_flow_service.last_shared_state_error is not None:
+                raise RedisError(order_flow_service.last_shared_state_error)
+        except RedisError:
+            return JSONResponse(
+                status_code=503,
+                content={"status": "not_ready", "database": "ok", "redis": "unavailable"},
+            )
     return {
         "status": "ready",
         "database": "ok",
+        "redis": (
+            "ok" if settings.market_data_shared_state_enabled else "not_required"
+        ),
         "live_trading_enabled": settings.live_trading_enabled,
         "timestamp_utc": datetime.now(UTC).isoformat(),
     }

@@ -4,7 +4,7 @@ services:
     runtime: docker
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
-    healthCheckPath: /api/v1/health
+    healthCheckPath: /api/v1/ready
     envVars:
       - key: APP_ENV
         value: production
@@ -20,6 +20,18 @@ services:
         value: "false"
       - key: PAPER_TRADING_ENABLED
         value: "true"
+      - key: MARKET_DATA_SHARED_STATE_ENABLED
+        value: "true"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: axen-order-flow-redis
+          property: connectionString
+
+  - type: keyvalue
+    name: axen-order-flow-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
 
 databases:
   - name: axen-order-flow-db
