@@ -39,7 +39,7 @@ class Settings(BaseSettings):
         default=Decimal("0.1"), gt=0, le=1
     )
     mt5_connector_tokens: Annotated[list[str], NoDecode] = []
-    spot_rest_base: str = "https://api.binance.com"
+    spot_rest_base: str = "https://data-api.binance.vision"
     futures_rest_base: str = "https://fapi.binance.com"
     spot_ws_base: str = "wss://stream.binance.com:9443"
     futures_ws_base: str = "wss://fstream.binance.com"
