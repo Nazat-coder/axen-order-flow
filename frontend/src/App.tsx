@@ -15,6 +15,8 @@ type Health = {
 
 type Market = "spot" | "futures";
 type MarketSymbols = Record<Market, string[]>;
+type WorkspaceView = "market" | "order-flow" | "charts" | "automation" | "live-chart" | "paper" | "cfd";
+type PaperOrderIntent = { market: Market; symbol: string; side: "BUY" | "SELL" };
 
 type Ticker = {
   market: Market;
@@ -91,7 +93,9 @@ export function formatNumber(value: string, digits = 2): string {
 
 export function App() {
   const [market, setMarket] = useState<Market>("spot");
-  const [view, setView] = useState<"market" | "order-flow" | "charts" | "automation" | "live-chart" | "paper" | "cfd">("live-chart");
+  const [view, setView] = useState<WorkspaceView>("live-chart");
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [paperOrderIntent, setPaperOrderIntent] = useState<PaperOrderIntent | null>(null);
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [orderFlow, setOrderFlow] = useState<OrderFlow | null>(null);
   const [tickers, setTickers] = useState<Record<string, Ticker>>({});
@@ -202,7 +206,7 @@ export function App() {
           <button className={view === "order-flow" ? "active" : ""} onClick={() => setView("order-flow")} type="button">Order Flow</button>
           <button className={view === "charts" ? "active" : ""} onClick={() => setView("charts")} type="button">Advanced Charts</button>
           <button className={view === "automation" ? "active" : ""} onClick={() => setView("automation")} type="button">Automation & AI</button>
-          <button className={view === "paper" ? "active" : ""} onClick={() => setView("paper")} type="button">Paper Trading</button>
+          <button className={view === "paper" ? "active" : ""} onClick={() => { setPaperOrderIntent(null); setView("paper"); }} type="button">Paper Trading</button>
           <button className={view === "cfd" ? "active" : ""} onClick={() => setView("cfd")} type="button">MT5 CFD</button>
         </nav>
         <div className={health.data?.status === "ok" ? "status ok" : "status"}>
@@ -211,7 +215,10 @@ export function App() {
       </header>
 
       {view === "live-chart" ? (
-        <LiveTradingChart />
+        <LiveTradingChart onPaperTrade={(intent) => {
+          setPaperOrderIntent(intent);
+          setView("paper");
+        }} />
       ) : view === "cfd" ? (
         <CfdWorkspace />
       ) : view === "automation" ? (
@@ -229,7 +236,7 @@ export function App() {
           orderFlow={orderFlow}
         />
       ) : view === "paper" ? (
-        <PaperTradingWorkspace />
+        <PaperTradingWorkspace initialOrder={paperOrderIntent ?? undefined} />
       ) : view === "order-flow" ? (
         <>
           <section className="market-header">
@@ -372,6 +379,61 @@ export function App() {
         <span>Binance public endpoints</span>
       </footer>
         </>
+      )}
+      <nav className="mobile-nav" aria-label="Mobile workspace navigation">
+        {([
+          { view: "live-chart", label: "Chart", icon: "⌁" },
+          { view: "market", label: "Market", icon: "◉" },
+          { view: "order-flow", label: "Order book", icon: "⇅" },
+          { view: "paper", label: "Paper", icon: "▤" },
+        ] as const).map((item) => (
+          <button
+            aria-current={view === item.view ? "page" : undefined}
+            className={view === item.view ? "active" : ""}
+            key={item.view}
+            onClick={() => {
+              if (item.view === "paper") setPaperOrderIntent(null);
+              setView(item.view);
+              setMobileMoreOpen(false);
+            }}
+            type="button"
+          >
+            <span className="mobile-nav-icon" aria-hidden="true">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+        <button
+          aria-expanded={mobileMoreOpen}
+          aria-haspopup="true"
+          className={mobileMoreOpen || ["charts", "automation", "cfd"].includes(view) ? "active" : ""}
+          onClick={() => setMobileMoreOpen((open) => !open)}
+          type="button"
+        >
+          <span className="mobile-nav-icon" aria-hidden="true">···</span>
+          <span>More</span>
+        </button>
+      </nav>
+      {mobileMoreOpen && (
+        <nav className="mobile-more-menu" aria-label="More workspaces">
+          <p>More workspaces</p>
+          {([
+            { view: "charts", label: "Advanced Charts" },
+            { view: "automation", label: "Automation & AI" },
+            { view: "cfd", label: "MT5 CFD" },
+          ] as const).map((item) => (
+            <button
+              className={view === item.view ? "active" : ""}
+              key={item.view}
+              onClick={() => {
+                setView(item.view);
+                setMobileMoreOpen(false);
+              }}
+              type="button"
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
       )}
     </main>
   );

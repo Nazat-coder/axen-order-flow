@@ -99,6 +99,7 @@ type FlowMessage = {
   };
   liquidity: { history: HeatmapFrame[]; walls: Array<{ side: string; price: string; quantity: string }> };
 };
+type PaperOrderIntent = { market: Market; symbol: string; side: "BUY" | "SELL" };
 
 const intervals = ["1s", "5s", "15s", "30s", "1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const profileIndicatorOptions: Array<[VolumeProfileIndicator, string, string]> = [
@@ -1020,7 +1021,8 @@ function VolumeProfileOverlay({
     : null;
 }
 
-export function LiveTradingChart() {
+export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: PaperOrderIntent) => void }) {
+  const [mobilePanel, setMobilePanel] = useState<"chart" | "book" | "trades">("chart");
   const [market, setMarket] = useState<Market>("spot");
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [symbolInput, setSymbolInput] = useState("BTCUSDT");
@@ -1096,7 +1098,9 @@ export function LiveTradingChart() {
   const indicatorButtonRef = useRef<HTMLButtonElement>(null);
   const chartHostRef = useRef<HTMLDivElement>(null);
   const [chartHost, setChartHost] = useState<HTMLDivElement | null>(null);
-  const [floatingProfileCollapsed, setFloatingProfileCollapsed] = useState(false);
+  const [floatingProfileCollapsed, setFloatingProfileCollapsed] = useState(
+    () => typeof window.matchMedia === "function" && window.matchMedia("(max-width: 650px)").matches,
+  );
   const [floatingProfilePosition, setFloatingProfilePosition] = useState({ left: 10, top: 38 });
   const floatingProfileDragRef = useRef<{
     pointerX: number;
@@ -2119,6 +2123,11 @@ export function LiveTradingChart() {
     }
   }
 
+  const latestCandle = candles[candles.length - 1];
+  const chartRangeChange = latestCandle && candles.length > 1 && candles[0].close !== 0
+    ? ((latestCandle.close - candles[0].close) / candles[0].close) * 100
+    : null;
+
   return (
     <main className="live-terminal">
       <header className="terminal-topbar">
@@ -2136,6 +2145,72 @@ export function LiveTradingChart() {
           <button type="button" aria-label="Settings">⚙</button>
         </div>
       </header>
+
+      <section className="mobile-market-summary" aria-label="Selected market">
+        <div className="mobile-pair-row">
+          <label className="mobile-pair-picker">
+            <select
+              aria-label="Select trading pair"
+              value={symbol}
+              onChange={(event) => {
+                setSymbol(event.target.value);
+                setSymbolInput(event.target.value);
+              }}
+            >
+              {(symbolsByMarket[market].includes(symbol) ? symbolsByMarket[market] : [symbol, ...symbolsByMarket[market]])
+                .map((item) => <option key={item} value={item}>{item.replace(/USDT$/, "/USDT")}</option>)}
+            </select>
+            <span aria-hidden="true">⌄</span>
+          </label>
+          <div className="mobile-market-status">
+            <span>{dataSource === "binance" ? "BINANCE" : dataSource.toUpperCase()}</span>
+            <i className={streamState === "live" ? "live-dot" : "idle-dot"} />
+          </div>
+        </div>
+        <div className="mobile-price-row">
+          <div>
+            <strong>{latestCandle ? number(latestCandle.close, 4) : "--"}</strong>
+            <span>Last price · USDT</span>
+          </div>
+          <div className={chartRangeChange === null ? "" : chartRangeChange >= 0 ? "up" : "down"}>
+            <strong>{chartRangeChange === null ? "--" : `${chartRangeChange >= 0 ? "+" : ""}${chartRangeChange.toFixed(2)}%`}</strong>
+            <span>Loaded chart range</span>
+          </div>
+        </div>
+        <div className="mobile-market-stats">
+          <span>{market === "spot" ? "Spot" : "USD-M Futures"}</span>
+          <span>Spread <b>{spread === null ? "--" : number(spread, 4)}</b></span>
+          <span>{streamState === "live" ? "● Live" : "○ Connecting"}</span>
+        </div>
+      </section>
+      <nav className="mobile-market-switch" aria-label="Market type">
+        <button
+          className={market === "spot" ? "active" : ""}
+          onClick={() => {
+            setMarket("spot");
+            if (!symbolsByMarket.spot.includes(symbol)) {
+              setSymbol("BTCUSDT");
+              setSymbolInput("BTCUSDT");
+            }
+          }}
+          type="button"
+        >
+          Spot
+        </button>
+        <button
+          className={market === "futures" ? "active" : ""}
+          onClick={() => {
+            setMarket("futures");
+            if (!symbolsByMarket.futures.includes(symbol)) {
+              setSymbol("BTCUSDT");
+              setSymbolInput("BTCUSDT");
+            }
+          }}
+          type="button"
+        >
+          USD-M Futures
+        </button>
+      </nav>
 
       <div className="terminal-toolbar">
         <select
@@ -2426,7 +2501,24 @@ export function LiveTradingChart() {
         </div>
       )}
 
-      <section className="terminal-grid">
+      <nav className="mobile-terminal-tabs" aria-label="Trading panels">
+        {([
+          { panel: "chart", label: "Chart" },
+          { panel: "book", label: "Order Book" },
+          { panel: "trades", label: "Trades" },
+        ] as const).map((item) => (
+          <button
+            aria-pressed={mobilePanel === item.panel}
+            className={mobilePanel === item.panel ? "active" : ""}
+            key={item.panel}
+            onClick={() => setMobilePanel(item.panel)}
+            type="button"
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+      <section className={`terminal-grid mobile-panel-${mobilePanel}`}>
         <section className="terminal-chart-column">
           <div className="chart-symbol-strip">
             <strong>{symbol}</strong>
@@ -2668,6 +2760,19 @@ export function LiveTradingChart() {
           </section>
         </aside>
       </section>
+      {dataSource === "binance" && (
+        <section className="mobile-trade-actions" aria-label="Paper trading shortcuts">
+          <p>Paper trading only · No live orders</p>
+          <div>
+            <button type="button" className="paper-buy" onClick={() => onPaperTrade({ market, symbol, side: "BUY" })}>
+              Buy
+            </button>
+            <button type="button" className="paper-sell" onClick={() => onPaperTrade({ market, symbol, side: "SELL" })}>
+              Sell
+            </button>
+          </div>
+        </section>
+      )}
       <footer className="terminal-footer">
         <span className="terminal-live-indicator">● {streamState}</span>
         <span>CVD {flow?.analytics.cvd ?? "--"}</span>
