@@ -1811,9 +1811,11 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     }
 
     const isCompactViewport = window.matchMedia("(max-width: 650px)").matches;
+    let pollInFlight = false;
     const pollingTimer = dataSource === "binance" && !isSecondInterval
       ? window.setInterval(() => {
-          if (!active) return;
+          if (!active || pollInFlight || document.hidden) return;
+          pollInFlight = true;
           void fetch(
             getApiUrl(`/api/v1/market/${market}/klines/${symbol}?interval=${interval}&limit=2`),
           )
@@ -1862,8 +1864,11 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               if (!active) return;
               console.error("Failed to refresh Binance candles", error);
               setStreamState("reconnecting");
+            })
+            .finally(() => {
+              pollInFlight = false;
             });
-        }, isCompactViewport ? 5_000 : 1_000)
+        }, isCompactViewport ? 10_000 : 1_000)
       : null;
 
     return () => {
