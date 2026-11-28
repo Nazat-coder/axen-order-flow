@@ -12,6 +12,19 @@ export type IndicatorCandle = {
 export type MovingAverageType = "SMA" | "EMA" | "WMA" | "VWMA" | "RMA" | "HMA";
 
 export type IndicatorPoint = { time: number; value: number };
+export type SupertrendPoint = IndicatorPoint & { direction: "up" | "down" };
+export type BollingerBandPoint = {
+  time: number;
+  middle: number;
+  upper: number;
+  lower: number;
+};
+export type OpeningRangePoint = {
+  time: number;
+  high: number;
+  low: number;
+  rangeStart: number;
+};
 
 export type VolumeProfileLevel = {
   price: number;
@@ -255,6 +268,188 @@ export function calculateMovingAverage(
   return values.flatMap((value, index) =>
     value === null ? [] : [{ time: candles[index].time, value }],
   );
+}
+
+export function calculateRSI(
+  candles: IndicatorCandle[],
+  period: number,
+): IndicatorPoint[] {
+  if (!Number.isInteger(period) || period < 1 || candles.length <= period) return [];
+  let averageGain = 0;
+  let averageLoss = 0;
+  for (let index = 1; index <= period; index += 1) {
+    const change = candles[index].close - candles[index - 1].close;
+    averageGain += Math.max(change, 0);
+    averageLoss += Math.max(-change, 0);
+  }
+  averageGain /= period;
+  averageLoss /= period;
+  const result: IndicatorPoint[] = [];
+  const rsiValue = () => {
+    if (averageGain === 0 && averageLoss === 0) return 50;
+    if (averageLoss === 0) return 100;
+    if (averageGain === 0) return 0;
+    return 100 - 100 / (1 + averageGain / averageLoss);
+  };
+  result.push({ time: candles[period].time, value: rsiValue() });
+
+  for (let index = period + 1; index < candles.length; index += 1) {
+    const change = candles[index].close - candles[index - 1].close;
+    averageGain = (averageGain * (period - 1) + Math.max(change, 0)) / period;
+    averageLoss = (averageLoss * (period - 1) + Math.max(-change, 0)) / period;
+    result.push({ time: candles[index].time, value: rsiValue() });
+  }
+  return result;
+}
+
+function calculateATRValues(
+  candles: IndicatorCandle[],
+  period: number,
+): Array<number | null> {
+  const values: Array<number | null> = Array(candles.length).fill(null);
+  if (!Number.isInteger(period) || period < 1 || candles.length <= period) return values;
+  const trueRanges = candles.map((candle, index) => {
+    if (index === 0) return candle.high - candle.low;
+    const previousClose = candles[index - 1].close;
+    return Math.max(
+      candle.high - candle.low,
+      Math.abs(candle.high - previousClose),
+      Math.abs(candle.low - previousClose),
+    );
+  });
+  let average = trueRanges.slice(1, period + 1).reduce((sum, value) => sum + value, 0) / period;
+  values[period] = average;
+  for (let index = period + 1; index < candles.length; index += 1) {
+    average = (average * (period - 1) + trueRanges[index]) / period;
+    values[index] = average;
+  }
+  return values;
+}
+
+export function calculateSupertrend(
+  candles: IndicatorCandle[],
+  period: number,
+  multiplier: number,
+): SupertrendPoint[] {
+  if (
+    !Number.isInteger(period) ||
+    period < 1 ||
+    !Number.isFinite(multiplier) ||
+    multiplier <= 0 ||
+    candles.length < period
+  ) return [];
+
+  const atr = calculateATRValues(candles, period);
+  const result: SupertrendPoint[] = [];
+  let finalUpper: number | null = null;
+  let finalLower: number | null = null;
+  let direction: "up" | "down" = "up";
+  for (let index = 0; index < candles.length; index += 1) {
+    const currentAtr = atr[index];
+    if (currentAtr === null) continue;
+    const candle = candles[index];
+    const midpoint = (candle.high + candle.low) / 2;
+    const basicUpper = midpoint + multiplier * currentAtr;
+    const basicLower = midpoint - multiplier * currentAtr;
+    const previous = candles[index - 1];
+    const previousUpper: number | null = finalUpper;
+    const previousLower: number | null = finalLower;
+    finalUpper = previousUpper === null || basicUpper < previousUpper ||
+      (previous !== undefined && previous.close > previousUpper)
+      ? basicUpper
+      : previousUpper;
+    finalLower = previousLower === null || basicLower > previousLower ||
+      (previous !== undefined && previous.close < previousLower)
+      ? basicLower
+      : previousLower;
+
+    if (previousUpper !== null && previousLower !== null) {
+      if (direction === "down" && candle.close > previousUpper) direction = "up";
+      else if (direction === "up" && candle.close < previousLower) direction = "down";
+    }
+    const value = direction === "up" ? finalLower : finalUpper;
+    if (value === null) continue;
+    result.push({
+      time: candle.time,
+      value,
+      direction,
+    });
+  }
+  return result;
+}
+
+export function calculateBollingerBands(
+  candles: IndicatorCandle[],
+  period: number,
+  deviations: number,
+): BollingerBandPoint[] {
+  if (
+    !Number.isInteger(period) ||
+    period < 1 ||
+    !Number.isFinite(deviations) ||
+    deviations <= 0 ||
+    candles.length < period
+  ) return [];
+
+  return candles.slice(period - 1).map((candle, resultIndex) => {
+    const index = resultIndex + period - 1;
+    const window = candles.slice(index - period + 1, index + 1);
+    const middle = window.reduce((sum, item) => sum + item.close, 0) / period;
+    const variance = window.reduce((sum, item) => sum + (item.close - middle) ** 2, 0) / period;
+    const offset = Math.sqrt(variance) * deviations;
+    return {
+      time: candle.time,
+      middle,
+      upper: middle + offset,
+      lower: middle - offset,
+    };
+  });
+}
+
+export function calculateOpeningRange(
+  candles: IndicatorCandle[],
+  rangeMinutes = 15,
+): OpeningRangePoint[] {
+  if (!Number.isInteger(rangeMinutes) || rangeMinutes < 1 || rangeMinutes > 1440) return [];
+  const rangeSeconds = rangeMinutes * 60;
+  const intervals = candles.slice(1).flatMap((candle, index) => {
+    const interval = candle.time - candles[index].time;
+    return interval > 0 ? [interval] : [];
+  });
+  if (!intervals.length) return [];
+  const candleInterval = Math.min(...intervals);
+  if (candleInterval > rangeSeconds) return [];
+  const ranges = new Map<number, { high: number; low: number; times: Set<number> }>();
+  const result: OpeningRangePoint[] = [];
+  for (const candle of candles) {
+    const rangeStart = Math.floor(candle.time / 86_400) * 86_400;
+    const rangeEnd = rangeStart + rangeSeconds;
+    if (candle.time < rangeEnd) {
+      if (!ranges.has(rangeStart) && candle.time !== rangeStart) continue;
+      const current = ranges.get(rangeStart) ?? {
+        high: Number.NEGATIVE_INFINITY,
+        low: Number.POSITIVE_INFINITY,
+        times: new Set<number>(),
+      };
+      ranges.set(rangeStart, {
+        high: Math.max(current.high, candle.high),
+        low: Math.min(current.low, candle.low),
+        times: current.times.add(candle.time),
+      });
+      continue;
+    }
+    const range = ranges.get(rangeStart);
+    if (!range) continue;
+    let complete = true;
+    for (let time = rangeStart; time < rangeEnd; time += candleInterval) {
+      if (!range.times.has(time)) {
+        complete = false;
+        break;
+      }
+    }
+    if (complete) result.push({ time: candle.time, rangeStart, high: range.high, low: range.low });
+  }
+  return result;
 }
 
 export function calculateFixedRangeVolumeProfile(

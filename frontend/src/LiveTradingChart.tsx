@@ -17,8 +17,12 @@ import {
 } from "./footprint";
 import {
   calculateVolumeProfileLevels,
+  calculateBollingerBands,
   calculateFixedRangeVolumeProfile,
   calculateMovingAverage,
+  calculateOpeningRange,
+  calculateRSI,
+  calculateSupertrend,
   calculateVWAP,
   findNakedPocLevels,
   getUtcPeriodBounds,
@@ -36,6 +40,7 @@ import {
   volumeBubbleRadius,
   type TradePrint,
 } from "./trades";
+import type { IndicatorId } from "./chart-engine/indicatorRegistry";
 
 type Market = "spot" | "futures";
 type FixedRange = { start: number; end: number | null };
@@ -131,8 +136,10 @@ const profileLevelOptions: Array<[keyof ProfileLevelSelection, string, string]> 
   ["nakedPoc", "Naked POC", "Untested completed daily POCs"],
 ];
 const movingAverageTypes: MovingAverageType[] = ["SMA", "EMA", "WMA", "VWMA", "RMA", "HMA"];
-const indicatorColors: Record<"VWAP" | MovingAverageType, string> = {
+const indicatorColors: Record<"VWAP" | "SUPERTREND" | "BB" | MovingAverageType, string> = {
   VWAP: "#f5c451",
+  SUPERTREND: "#27c98b",
+  BB: "#68a7ff",
   SMA: "#68a7ff",
   EMA: "#d88bff",
   WMA: "#ff9768",
@@ -148,6 +155,8 @@ const defaultPeriods: Record<MovingAverageType, number> = {
   RMA: 14,
   HMA: 20,
 };
+type ConfigurableIndicator = MovingAverageType | "RSI" | "SUPERTREND" | "BB";
+type SelectableIndicator = IndicatorId;
 
 function number(value: string | number, digits = 2): string {
   const parsed = Number(value);
@@ -1021,6 +1030,171 @@ function VolumeProfileOverlay({
     : null;
 }
 
+function RSIIndicatorPanel({
+  chart,
+  candles,
+  period,
+}: {
+  chart: ReturnType<typeof createChart> | null;
+  candles: Candle[];
+  period: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const points = useMemo(() => calculateRSI(candles, period), [candles, period]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const parent = canvas?.parentElement;
+    if (!canvas || !parent || !chart) return;
+    const paint = () => {
+      const ratio = window.devicePixelRatio || 1;
+      const width = parent.clientWidth;
+      const height = canvas.clientHeight;
+      if (!width || !height) return;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.clearRect(0, 0, width, height);
+      const plotHeight = height - 8;
+      const priceAxisWidth = 52;
+      const yFor = (value: number) => 4 + ((100 - value) / 100) * plotHeight;
+      context.font = "8px Consolas, monospace";
+      context.textAlign = "right";
+      [70, 50, 30].forEach((value) => {
+        const y = yFor(value);
+        context.strokeStyle = value === 50 ? "#252f3b" : "#37404a";
+        context.setLineDash(value === 50 ? [] : [3, 3]);
+        context.beginPath();
+        context.moveTo(0, y);
+        context.lineTo(width - priceAxisWidth, y);
+        context.stroke();
+        context.fillStyle = "#8793a4";
+        context.fillText(String(value), width - 8, y - 2);
+      });
+      context.setLineDash([]);
+      context.beginPath();
+      let started = false;
+      for (const point of points) {
+        const x = chart.timeScale().timeToCoordinate(point.time as UTCTimestamp);
+        if (x === null) {
+          started = false;
+          continue;
+        }
+        const y = yFor(point.value);
+        if (!started) {
+          context.moveTo(x, y);
+          started = true;
+        } else {
+          context.lineTo(x, y);
+        }
+      }
+      context.strokeStyle = "#d88bff";
+      context.lineWidth = 1.5;
+      context.stroke();
+    };
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(parent);
+    chart.timeScale().subscribeVisibleTimeRangeChange(paint);
+    return () => {
+      observer.disconnect();
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(paint);
+    };
+  }, [chart, points]);
+
+  return (
+    <section className="indicator-subpanel" aria-label={`RSI ${period} indicator panel`}>
+      <header><strong>RSI {period}</strong><span>Wilder · 30 / 70</span></header>
+      <canvas ref={canvasRef} aria-label={`Relative Strength Index with ${period} period`} />
+    </section>
+  );
+}
+
+function OpeningRangeOverlay({
+  container,
+  chart,
+  series,
+  candles,
+  rangeMinutes,
+  enabled,
+}: {
+  container: HTMLDivElement | null;
+  chart: ReturnType<typeof createChart> | null;
+  series: ReturnType<ReturnType<typeof createChart>["addCandlestickSeries"]> | null;
+  candles: Candle[];
+  rangeMinutes: number;
+  enabled: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const ranges = useMemo(
+    () => calculateOpeningRange(candles, rangeMinutes),
+    [candles, rangeMinutes],
+  );
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !container || !chart || !series || !enabled) return;
+    const paint = () => {
+      const ratio = window.devicePixelRatio || 1;
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.clearRect(0, 0, width, height);
+      const grouped = new Map<number, typeof ranges>();
+      ranges.forEach((range) => {
+        const session = grouped.get(range.rangeStart) ?? [];
+        session.push(range);
+        grouped.set(range.rangeStart, session);
+      });
+      const sessions = [...grouped.entries()];
+      sessions.forEach(([, session], index) => {
+        const first = session[0];
+        const last = session[session.length - 1];
+        const startX = chart.timeScale().timeToCoordinate(first.time as UTCTimestamp);
+        const nextSessionX = sessions[index + 1]
+          ? chart.timeScale().timeToCoordinate(sessions[index + 1][0] as UTCTimestamp)
+          : null;
+        const lastX = chart.timeScale().timeToCoordinate(last.time as UTCTimestamp);
+        const endX = nextSessionX ?? (lastX === null ? null : Math.max(lastX, width - 54));
+        if (startX === null || endX === null) return;
+        const highY = series.priceToCoordinate(first.high);
+        const lowY = series.priceToCoordinate(first.low);
+        if (highY === null || lowY === null) return;
+        context.setLineDash([5, 4]);
+        context.lineWidth = 1;
+        context.strokeStyle = "#f0b90b";
+        [highY, lowY].forEach((y) => {
+          context.beginPath();
+          context.moveTo(startX, y);
+          context.lineTo(Math.max(startX, endX), y);
+          context.stroke();
+        });
+        context.setLineDash([]);
+        context.fillStyle = "#f0b90b";
+        context.font = "8px Consolas, monospace";
+        context.fillText("ORH", startX + 4, highY - 3);
+        context.fillText("ORL", startX + 4, lowY + 10);
+      });
+    };
+    paint();
+    const observer = new ResizeObserver(paint);
+    observer.observe(container);
+    chart.timeScale().subscribeVisibleTimeRangeChange(paint);
+    return () => {
+      observer.disconnect();
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(paint);
+    };
+  }, [container, chart, series, ranges, enabled]);
+
+  return enabled ? <canvas ref={canvasRef} className="orb-overlay" aria-label="Confirmed UTC opening range high and low" /> : null;
+}
+
 export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: PaperOrderIntent) => void }) {
   const [mobilePanel, setMobilePanel] = useState<"chart" | "book" | "trades">("chart");
   const [market, setMarket] = useState<Market>("spot");
@@ -1058,9 +1232,13 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [volumeBubblesEnabled, setVolumeBubblesEnabled] = useState(false);
   const [selectedIndicators, setSelectedIndicators] = useState<
-    Record<"VWAP" | MovingAverageType, boolean>
+    Record<SelectableIndicator, boolean>
   >({
     VWAP: false,
+    RSI: false,
+    SUPERTREND: false,
+    BB: false,
+    ORB: false,
     SMA: false,
     EMA: false,
     WMA: false,
@@ -1069,7 +1247,15 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     HMA: false,
   });
   const [indicatorPeriods, setIndicatorPeriods] =
-    useState<Record<MovingAverageType, number>>(defaultPeriods);
+    useState<Record<ConfigurableIndicator, number>>({
+      ...defaultPeriods,
+      RSI: 14,
+      SUPERTREND: 10,
+      BB: 20,
+    });
+  const [supertrendMultiplier, setSupertrendMultiplier] = useState(3);
+  const [bollingerDeviation, setBollingerDeviation] = useState(2);
+  const [openingRangeMinutes, setOpeningRangeMinutes] = useState(15);
   const [frvpRange, setFrvpRange] = useState<FixedRange | null>(null);
   const [frvpSelecting, setFrvpSelecting] = useState(false);
   const [volumeProfileIndicators, setVolumeProfileIndicators] = useState<
@@ -1429,16 +1615,27 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
       color: "rgba(55, 126, 190, 0.55)",
       base: 0,
     });
-    const indicatorSeries = new Map<
-      string,
-      ReturnType<typeof chart.addLineSeries>
-    >();
-    (["VWAP", ...movingAverageTypes] as const).forEach((name) => {
+    const indicatorSeries = new Map<string, ReturnType<typeof chart.addLineSeries>>();
+    ([
+      "VWAP",
+      ...movingAverageTypes,
+      "SUPER_UP",
+      "SUPER_DOWN",
+      "BB_UPPER",
+      "BB_MIDDLE",
+      "BB_LOWER",
+    ] as const).forEach((name) => {
+      const isSupertrend = name.startsWith("SUPER_");
+      const isBand = name.startsWith("BB_");
       indicatorSeries.set(
         name,
         chart.addLineSeries({
-          color: indicatorColors[name],
-          lineWidth: 2,
+          color: isSupertrend
+            ? name === "SUPER_UP" ? "#27c98b" : "#f06678"
+            : isBand
+              ? name === "BB_MIDDLE" ? "#99baf2" : indicatorColors.BB
+              : indicatorColors[name as "VWAP" | MovingAverageType],
+          lineWidth: name === "BB_MIDDLE" ? 1 : 2,
           title: name,
           priceLineVisible: false,
           lastValueVisible: false,
@@ -1527,7 +1724,59 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
         value: point.value,
       })));
     });
-  }, [chartReady, candles, selectedIndicators, indicatorPeriods]);
+    const supertrendPoints = selectedIndicators.SUPERTREND
+      ? calculateSupertrend(
+          candles,
+          indicatorPeriods.SUPERTREND,
+          supertrendMultiplier,
+        )
+      : [];
+    ([
+      ["SUPER_UP", "up"],
+      ["SUPER_DOWN", "down"],
+    ] as const).forEach(([name, direction]) => {
+      const series = lines.get(name);
+      series?.applyOptions({
+        visible: selectedIndicators.SUPERTREND,
+        title: `Supertrend ${indicatorPeriods.SUPERTREND} ${supertrendMultiplier}`,
+      });
+      series?.setData(supertrendPoints.map((point) =>
+        point.direction === direction
+          ? { time: point.time as UTCTimestamp, value: point.value }
+          : { time: point.time as UTCTimestamp },
+      ));
+    });
+
+    const bands = selectedIndicators.BB
+      ? calculateBollingerBands(
+          candles,
+          indicatorPeriods.BB,
+          bollingerDeviation,
+        )
+      : [];
+    ([
+      ["BB_UPPER", "upper"],
+      ["BB_MIDDLE", "middle"],
+      ["BB_LOWER", "lower"],
+    ] as const).forEach(([name, field]) => {
+      const series = lines.get(name);
+      series?.applyOptions({
+        visible: selectedIndicators.BB,
+        title: `BB ${indicatorPeriods.BB} ${bollingerDeviation}σ`,
+      });
+      series?.setData(bands.map((point) => ({
+        time: point.time as UTCTimestamp,
+        value: point[field],
+      })));
+    });
+  }, [
+    chartReady,
+    candles,
+    selectedIndicators,
+    indicatorPeriods,
+    supertrendMultiplier,
+    bollingerDeviation,
+  ]);
 
   useEffect(() => {
     if (!chartReady || !candleSeriesRef.current || !volumeSeriesRef.current) return;
@@ -2007,8 +2256,22 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     if (/^[A-Z0-9]{3,20}$/.test(value)) setSymbol(value);
   }
 
-  function toggleIndicator(name: "VWAP" | MovingAverageType) {
+  function toggleIndicator(name: SelectableIndicator) {
     setSelectedIndicators((current) => ({ ...current, [name]: !current[name] }));
+  }
+
+  function updateIndicatorSetting(
+    name: ConfigurableIndicator,
+    value: string,
+    minimum = 1,
+    maximum = 500,
+  ) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return;
+    setIndicatorPeriods((current) => ({
+      ...current,
+      [name]: Math.min(maximum, Math.max(minimum, Math.trunc(parsed))),
+    }));
   }
 
   function toggleVolumeProfileIndicator(name: VolumeProfileIndicator) {
@@ -2341,8 +2604,123 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
                     checked={selectedIndicators.VWAP}
                     onChange={() => toggleIndicator("VWAP")}
                   />
-                  <span><b>VWAP</b><small>UTC session</small></span>
+                  <span><b>VWAP</b><small>UTC session · candle volume</small></span>
                 </label>
+                <label className="indicator-menu-row">
+                  <input
+                    type="checkbox"
+                    checked={selectedIndicators.RSI}
+                    onChange={() => toggleIndicator("RSI")}
+                  />
+                  <span><b>RSI</b><small>Wilder · separate panel · OHLC</small></span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="1"
+                    max="500"
+                    aria-label="RSI period"
+                    value={indicatorPeriods.RSI}
+                    onChange={(event) => updateIndicatorSetting("RSI", event.target.value)}
+                  />
+                </label>
+                <label className="indicator-menu-row">
+                  <input
+                    type="checkbox"
+                    checked={selectedIndicators.SUPERTREND}
+                    onChange={() => toggleIndicator("SUPERTREND")}
+                  />
+                  <span><b>Supertrend</b><small>ATR trailing trend · OHLC</small></span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="1"
+                    max="500"
+                    aria-label="Supertrend ATR period"
+                    value={indicatorPeriods.SUPERTREND}
+                    onChange={(event) => updateIndicatorSetting("SUPERTREND", event.target.value)}
+                  />
+                </label>
+                <label className="indicator-menu-row indicator-setting-row">
+                  <span aria-hidden="true" />
+                  <span>ATR multiplier</span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="0.1"
+                    max="20"
+                    step="0.1"
+                    aria-label="Supertrend ATR multiplier"
+                    value={supertrendMultiplier}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      if (Number.isFinite(value) && value >= 0.1 && value <= 20) {
+                        setSupertrendMultiplier(value);
+                      }
+                    }}
+                  />
+                </label>
+                <label className="indicator-menu-row">
+                  <input
+                    type="checkbox"
+                    checked={selectedIndicators.BB}
+                    onChange={() => toggleIndicator("BB")}
+                  />
+                  <span><b>Bollinger Bands</b><small>SMA ± standard deviation · OHLC</small></span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="1"
+                    max="500"
+                    aria-label="Bollinger Bands period"
+                    value={indicatorPeriods.BB}
+                    onChange={(event) => updateIndicatorSetting("BB", event.target.value)}
+                  />
+                </label>
+                <label className="indicator-menu-row indicator-setting-row">
+                  <span aria-hidden="true" />
+                  <span>Standard deviations</span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="0.1"
+                    max="10"
+                    step="0.1"
+                    aria-label="Bollinger Bands standard deviations"
+                    value={bollingerDeviation}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      if (Number.isFinite(value) && value >= 0.1 && value <= 10) {
+                        setBollingerDeviation(value);
+                      }
+                    }}
+                  />
+                </label>
+                <label className="indicator-menu-row">
+                  <input
+                    type="checkbox"
+                    checked={selectedIndicators.ORB}
+                    onChange={() => toggleIndicator("ORB")}
+                  />
+                  <span><b>Opening Range</b><small>UTC daily open · confirmed after window</small></span>
+                  <input
+                    className="indicator-period"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    aria-label="Opening range duration in minutes"
+                    value={openingRangeMinutes}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      if (Number.isInteger(value) && value >= 1 && value <= 1440) {
+                        setOpeningRangeMinutes(value);
+                      }
+                    }}
+                  />
+                </label>
+                <small className="indicator-help">
+                  ORB uses the first N minutes of each UTC day, based on loaded OHLC candles.
+                  Broker-specific session times and DST are not applied.
+                </small>
                 {movingAverageTypes.map((type) => (
                   <label className="indicator-menu-row" key={type}>
                     <input
@@ -2669,6 +3047,14 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               anchorSelecting={anchoredSelecting}
               anchorTime={anchorTime}
             />
+            <OpeningRangeOverlay
+              container={chartHost}
+              chart={chartRef.current}
+              series={candleSeriesRef.current}
+              candles={candles}
+              rangeMinutes={openingRangeMinutes}
+              enabled={selectedIndicators.ORB && candles.length > 0}
+            />
             {frvpRange && (
               <button
                 className="frvp-remove-button"
@@ -2696,6 +3082,13 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
             )}
             {!candles.length && <div className="chart-loading">{streamState === "data unavailable" ? "Market data unavailable" : "Loading live chart..."}</div>}
           </div>
+          {selectedIndicators.RSI && (
+            <RSIIndicatorPanel
+              chart={chartRef.current}
+              candles={candles}
+              period={indicatorPeriods.RSI}
+            />
+          )}
           {chartMode === "footprint" && <FootprintTotals bars={footprintBars} />}
           {chartMode === "footprint" && showDeltaPanel && (
             <FootprintDeltaPanel bars={footprintBars} />

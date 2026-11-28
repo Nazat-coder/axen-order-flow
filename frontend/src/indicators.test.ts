@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   calculateVolumeProfileLevels,
   calculateFixedRangeVolumeProfile,
+  calculateBollingerBands,
   calculateMovingAverage,
+  calculateOpeningRange,
+  calculateRSI,
+  calculateSupertrend,
   calculateVWAP,
   findNakedPocLevels,
   getUtcPeriodBounds,
@@ -56,6 +60,66 @@ describe("chart indicators", () => {
     expect(hma).toHaveLength(2);
     expect(hma[0].value).toBeCloseTo(17.5556, 3);
     expect(hma[1].value).toBeCloseTo(19.7222, 3);
+  });
+
+  it("calculates Wilder RSI with flat, rising, and falling edge cases", () => {
+    const rising = [...candles, { time: 180, open: 18, high: 19, low: 17, close: 19, volume: 1 }];
+    expect(calculateRSI(rising, 2)).toEqual([
+      { time: 120, value: 100 },
+      { time: 180, value: 100 },
+    ]);
+
+    const falling = rising.map((candle, index) => ({
+      ...candle,
+      close: [10, 9, 8, 7][index],
+    }));
+    expect(calculateRSI(falling, 2).map(({ value }) => value)).toEqual([0, 0]);
+    expect(calculateRSI(rising.map((candle) => ({ ...candle, close: 10 })), 2)
+      .map(({ value }) => value)).toEqual([50, 50]);
+    expect(calculateRSI(rising, 0)).toEqual([]);
+  });
+
+  it("calculates population-standard-deviation Bollinger bands", () => {
+    const bands = calculateBollingerBands(candles, 2, 2);
+    expect(bands).toHaveLength(2);
+    expect(bands[0]).toEqual({ time: 60, middle: 11.5, upper: 14.5, lower: 8.5 });
+    expect(bands[1]).toEqual({ time: 120, middle: 15.5, upper: 20.5, lower: 10.5 });
+    expect(calculateBollingerBands(candles, 0, 2)).toEqual([]);
+  });
+
+  it("calculates Supertrend only after ATR warm-up and rejects invalid settings", () => {
+    const trend = calculateSupertrend(candles, 2, 3);
+    expect(trend).toHaveLength(1);
+    expect(trend[0]).toEqual({ time: 120, value: -1, direction: "up" });
+    expect(trend.every(({ value }) => Number.isFinite(value))).toBe(true);
+    expect(calculateSupertrend(candles, 2, 0)).toEqual([]);
+
+    const reversalCandles: IndicatorCandle[] = [
+      { time: 0, open: 9, high: 10, low: 8, close: 9, volume: 1 },
+      { time: 60, open: 9, high: 12, low: 8, close: 11, volume: 1 },
+      { time: 120, open: 11, high: 13, low: 10, close: 12, volume: 1 },
+      { time: 180, open: 12, high: 13, low: 9, close: 9.5, volume: 1 },
+      { time: 240, open: 9.5, high: 10, low: 6, close: 6.5, volume: 1 },
+    ];
+    expect(calculateSupertrend(reversalCandles, 1, 1).map(({ direction }) => direction))
+      .toContain("down");
+  });
+
+  it("confirms UTC opening range levels only after the configured range has closed", () => {
+    const sessionCandles: IndicatorCandle[] = [
+      { time: 0, open: 9, high: 12, low: 8, close: 10, volume: 1 },
+      { time: 300, open: 10, high: 15, low: 9, close: 13, volume: 1 },
+      { time: 600, open: 13, high: 14, low: 11, close: 12, volume: 1 },
+      { time: 900, open: 12, high: 16, low: 12, close: 15, volume: 1 },
+      { time: 86_400, open: 15, high: 17, low: 14, close: 16, volume: 1 },
+    ];
+    expect(calculateOpeningRange(sessionCandles, 15)).toEqual([
+      { time: 900, rangeStart: 0, high: 15, low: 8 },
+    ]);
+    expect(calculateOpeningRange(sessionCandles.slice(1, 4), 15)).toEqual([]);
+    expect(calculateOpeningRange([sessionCandles[0], sessionCandles[1], sessionCandles[3]], 15))
+      .toEqual([]);
+    expect(calculateOpeningRange(sessionCandles, 0)).toEqual([]);
   });
 
   it("aggregates FRVP levels inclusively and accepts reversed endpoints", () => {

@@ -338,6 +338,12 @@ body:has(.live-terminal) { overflow: hidden; }
 .floating-profile-empty { margin: auto; color: #71839a; font-size: 8px; }
 .terminal-chart-column { display: flex; flex-direction: column; }.chart-symbol-strip { height: 27px; min-height: 27px; display: flex; align-items: center; gap: 10px; padding: 0 9px; border-bottom: 1px solid #202936; font-size: 9px; }.chart-symbol-strip strong { color: #e0e6ee; font-size: 10px; }.chart-symbol-strip span { color: #758398; }.chart-symbol-strip .depth-valid { color: #28c98b; }.chart-symbol-strip .depth-pending { color: #d9a64e; }.chart-current-price { margin-left: auto; color: #37d39b !important; font-family: Consolas,monospace; font-size: 11px; }
 .terminal-chart-host { position: relative; flex: 1; min-height: 0; width: 100%; }.terminal-chart-host > div:first-child { position: relative; z-index: 0; }.liquidity-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.orb-overlay { position: absolute; inset: 0; z-index: 5; width: 100%; height: 100%; pointer-events: none; }
+.indicator-subpanel { flex: 0 0 112px; min-height: 96px; display: flex; flex-direction: column; border-top: 1px solid #26303d; background: #080b10; }
+.indicator-subpanel header { height: 20px; min-height: 20px; display: flex; align-items: center; gap: 8px; padding: 0 8px; color: #d88bff; font: 8px Consolas, monospace; }
+.indicator-subpanel header span { color: #7f8da2; }
+.indicator-subpanel canvas { display: block; width: 100%; min-height: 0; flex: 1; }
+.indicator-setting-row { cursor: default; color: #8d9aad; font-size: 8px; }
 .chart-loading { position: absolute; z-index: 3; left: 50%; top: 45%; transform: translate(-50%,-50%); color: #8d9aad; font-size: 11px; pointer-events: none; }.chart-no-data { padding: 10px; color: #77869a; font-size: 9px; }
 .chart-statusbar { height: 22px; min-height: 22px; display: flex; gap: 14px; align-items: center; padding: 0 8px; border-top: 1px solid #202936; color: #95a1b1; font-family: Consolas,monospace; font-size: 8px; }.chart-history-status { margin-left: auto; color: #74869d; white-space: nowrap; }
 .terminal-right { display: flex; flex-direction: column; overflow: hidden; }.terminal-book { min-height: 0; flex: 1.15; display: flex; flex-direction: column; border-bottom: 1px solid #242c38; }.book-head,.trades-head { height: 19px; min-height: 19px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; padding: 0 7px; color: #667487; font-size: 8px; }.book-head span:not(:first-child),.trades-head span:not(:first-child) { text-align: right; }.book-asks,.book-bids { display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
@@ -846,6 +852,7 @@ body:has(.live-terminal) { overflow: hidden; }
   .terminal-grid.mobile-panel-chart { padding-bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
   .terminal-grid.mobile-panel-book,
   .terminal-grid.mobile-panel-trades { padding-bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
+  .indicator-subpanel { flex-basis: 84px; min-height: 78px; }
   .terminal-right { background: #181e25; }
   .terminal-panel-heading { border-bottom: 1px solid #262d36; background: #181e25; }
   .terminal-panel-heading span { color: #dfe4eb; }

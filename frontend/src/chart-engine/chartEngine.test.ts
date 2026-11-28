@@ -163,5 +163,13 @@ describe("chart drawing and indicator registries", () => {
   it("returns only registered indicator definitions", () => {
     expect(getIndicatorDefinition("VWAP")?.defaultPeriod).toBe(0);
     expect(getIndicatorDefinition("VWAP")?.overlay).toBe(true);
+    expect(getIndicatorDefinition("RSI")).toMatchObject({
+      category: "momentum",
+      overlay: false,
+      defaultPeriod: 14,
+      repaintBehavior: "updates-current-bar",
+    });
+    expect(getIndicatorDefinition("ORB")?.repaintBehavior).toBe("session-range");
+    expect(getIndicatorDefinition("BB")?.dataRequirements).toEqual(["OHLC"]);
   });
 });
