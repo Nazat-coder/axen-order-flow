@@ -17,6 +17,24 @@ Live trading is disabled. Binance Testnet and automated exchange execution are n
 Follow [Installation](INSTALLATION.md). Local settings use SQLite and development CORS defaults.
 Keep local credentials separate from any staging or production keys.
 
+## Free development preview (Render)
+
+`render-free.yaml` defines a single free Docker web service that builds and serves both the
+frontend and API from the same origin. Create a Render Blueprint from this repository and select
+`render-free.yaml` as its Blueprint file. The configuration creates no paid database, Redis,
+custom domain, or other paid resource.
+
+This is a disposable development preview, **not production hosting**:
+
+- Render sleeps a free web service after 15 minutes without inbound traffic; its next request can
+  take about a minute to start the service.
+- The SQLite database is on ephemeral storage and is lost when the service sleeps, restarts, or
+  redeploys. User accounts, paper orders, and archived market data therefore do not persist.
+- The free service has limited CPU/memory and a monthly free-instance-hours cap.
+
+Do not use this preview for live execution or as durable account storage. Live trading remains
+disabled. The existing paid staging/production configuration in `render.yaml` is unchanged.
+
 ## Staging prerequisites
 
 1. A dedicated host and DNS name with firewall-controlled inbound ports 80/443.

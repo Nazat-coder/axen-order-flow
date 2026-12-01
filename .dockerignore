@@ -1,0 +1,16 @@
+.git
+.vercel
+**/.vercel
+**/.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/*.py[cod]
+**/*.db
+**/*.egg-info
+**/.pytest_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+**/.env
+.env
+.pytest_cache

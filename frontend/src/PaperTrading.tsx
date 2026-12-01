@@ -38,7 +38,12 @@ type Order = {
 };
 
 type PaperTradingWorkspaceProps = {
-  initialOrder?: { market: "spot" | "futures"; symbol: string; side: "BUY" | "SELL" };
+  initialOrder?: {
+    market: "spot" | "futures";
+    symbol: string;
+    side: "BUY" | "SELL";
+    quantity?: string;
+  };
 };
 
 async function request<T>(
@@ -69,7 +74,7 @@ export function PaperTradingWorkspace({ initialOrder }: PaperTradingWorkspacePro
   const [market, setMarket] = useState<"spot" | "futures">(initialOrder?.market ?? "spot");
   const [symbol, setSymbol] = useState(initialOrder?.symbol ?? "BTCUSDT");
   const [side, setSide] = useState<"BUY" | "SELL">(initialOrder?.side ?? "BUY");
-  const [quantity, setQuantity] = useState("0.001");
+  const [quantity, setQuantity] = useState(initialOrder?.quantity ?? "0.001");
   const [account, setAccount] = useState<Account | null>(null);
   const [risk, setRisk] = useState<RiskStatus | null>(null);
   const [positions, setPositions] = useState<Position[]>([]);

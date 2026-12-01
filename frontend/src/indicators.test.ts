@@ -87,10 +87,12 @@ describe("chart indicators", () => {
     expect(calculateBollingerBands(candles, 0, 2)).toEqual([]);
   });
 
-  it("calculates Supertrend only after ATR warm-up and rejects invalid settings", () => {
+  it("matches Wilder ATR warm-up and Supertrend trailing-band reversals", () => {
     const trend = calculateSupertrend(candles, 2, 3);
-    expect(trend).toHaveLength(1);
-    expect(trend[0]).toEqual({ time: 120, value: -1, direction: "up" });
+    expect(trend).toEqual([
+      { time: 60, value: 26.5, direction: "down" },
+      { time: 120, value: 26.5, direction: "down" },
+    ]);
     expect(trend.every(({ value }) => Number.isFinite(value))).toBe(true);
     expect(calculateSupertrend(candles, 2, 0)).toEqual([]);
 
@@ -101,8 +103,27 @@ describe("chart indicators", () => {
       { time: 180, open: 12, high: 13, low: 9, close: 9.5, volume: 1 },
       { time: 240, open: 9.5, high: 10, low: 6, close: 6.5, volume: 1 },
     ];
-    expect(calculateSupertrend(reversalCandles, 1, 1).map(({ direction }) => direction))
-      .toContain("down");
+    expect(calculateSupertrend(reversalCandles, 1, 1)).toEqual([
+      { time: 0, value: 11, direction: "down" },
+      { time: 60, value: 11, direction: "down" },
+      { time: 120, value: 8.5, direction: "up" },
+      { time: 180, value: 8.5, direction: "up" },
+      { time: 240, value: 12, direction: "down" },
+    ]);
+    expect(calculateSupertrend(reversalCandles.slice(0, 1), 1, 1)).toEqual([
+      { time: 0, value: 11, direction: "down" },
+    ]);
+    expect(calculateSupertrend(reversalCandles.slice(0, 1), 2, 1)).toEqual([]);
+
+    const wideBreakCandles: IndicatorCandle[] = [
+      { time: 0, open: 64, high: 65, low: 64, close: 64, volume: 1 },
+      { time: 60, open: 73, high: 74, low: 72, close: 73, volume: 1 },
+      { time: 120, open: 73, high: 88, low: 64, close: 88, volume: 1 },
+      { time: 180, open: 88, high: 97, low: 85, close: 97, volume: 1 },
+    ];
+    const wideBreakTrend = calculateSupertrend(wideBreakCandles, 3, 1);
+    expect(wideBreakTrend.map(({ direction }) => direction)).toEqual(["down", "down"]);
+    expect(wideBreakTrend[1].value).toBeCloseTo(102.7778, 3);
   });
 
   it("confirms UTC opening range levels only after the configured range has closed", () => {

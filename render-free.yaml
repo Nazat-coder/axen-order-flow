@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: axen-order-flow-dev
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/ready
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./axen.db
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MARKET_DATA_SHARED_STATE_ENABLED
+        value: "false"
+      - key: MARKET_DATA_ARCHIVE_RETENTION_DAYS
+        value: "1"
+      - key: LIVE_TRADING_ENABLED
+        value: "false"
+      - key: PAPER_TRADING_ENABLED
+        value: "true"

@@ -8,12 +8,7 @@ import {
 import { getApiUrl, getWebSocketUrl } from "./api";
 import {
   aggregateFootprintBars,
-  analyzeFootprintBarSignals,
-  analyzeFootprintRows,
   calculateDeltaPercentage,
-  type FootprintBar,
-  type FootprintDisplayMode,
-  type FootprintImbalanceMode,
 } from "./footprint";
 import {
   calculateVolumeProfileLevels,
@@ -104,7 +99,18 @@ type FlowMessage = {
   };
   liquidity: { history: HeatmapFrame[]; walls: Array<{ side: string; price: string; quantity: string }> };
 };
-type PaperOrderIntent = { market: Market; symbol: string; side: "BUY" | "SELL" };
+type PaperOrderIntent = {
+  market: Market;
+  symbol: string;
+  side: "BUY" | "SELL";
+  quantity?: string;
+};
+type MarketTicker = {
+  market: Market;
+  symbol: string;
+  last_price: string;
+  price_change_percent: string;
+};
 
 const intervals = ["1s", "5s", "15s", "30s", "1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"];
 const profileIndicatorOptions: Array<[VolumeProfileIndicator, string, string]> = [
@@ -184,292 +190,6 @@ function chartIntervalSeconds(interval: string): number {
   const unit = interval.slice(-1);
   const unitSeconds = unit === "s" ? 1 : unit === "m" ? 60 : unit === "h" ? 3600 : 86_400;
   return amount * unitSeconds;
-}
-
-function FootprintOverlay({
-  container,
-  chart,
-  series,
-  candles,
-  bars,
-  enabled,
-  mode,
-  showPoc,
-  showImbalance,
-  showAbsorption,
-  showExhaustion,
-  showUnfinishedAuction,
-  imbalanceRatio,
-  imbalanceMode,
-  minImbalanceVolume,
-  minStackedLevels,
-}: {
-  container: HTMLDivElement | null;
-  chart: ReturnType<typeof createChart> | null;
-  series: ReturnType<ReturnType<typeof createChart>["addCandlestickSeries"]> | null;
-  candles: Candle[];
-  bars: FootprintBar[];
-  enabled: boolean;
-  mode: FootprintDisplayMode;
-  showPoc: boolean;
-  showImbalance: boolean;
-  showAbsorption: boolean;
-  showExhaustion: boolean;
-  showUnfinishedAuction: boolean;
-  imbalanceRatio: number;
-  imbalanceMode: FootprintImbalanceMode;
-  minImbalanceVolume: number;
-  minStackedLevels: number;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !container || !chart || !series || !enabled) return;
-
-    const paint = () => {
-      const ratio = window.devicePixelRatio || 1;
-      const width = container.clientWidth;
-      const height = container.clientHeight;
-      canvas.width = width * ratio;
-      canvas.height = height * ratio;
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      context.clearRect(0, 0, width, height);
-      context.fillStyle = "rgba(8, 11, 16, 0.62)";
-      context.fillRect(0, 0, width, height);
-
-      const logicalRange = chart.timeScale().getVisibleLogicalRange();
-      const visibleStart = logicalRange
-        ? Math.max(0, Math.floor(logicalRange.from) - 1)
-        : Math.max(0, candles.length - 30);
-      const visibleEnd = logicalRange
-        ? Math.min(candles.length, Math.ceil(logicalRange.to) + 2)
-        : candles.length;
-      const visibleCandles = candles.slice(visibleStart, visibleEnd);
-      if (!visibleCandles.length) return;
-      const minPrice = Math.min(...visibleCandles.map((candle) => candle.low));
-      const maxPrice = Math.max(...visibleCandles.map((candle) => candle.high));
-      const priceRange = Math.max(maxPrice - minPrice, 1);
-      const plotHeight = Math.max(height - 34, 1);
-      const rowCount = Math.max(12, Math.min(30, Math.floor((plotHeight * 0.68) / 14)));
-      const priceStep = priceRange / rowCount;
-      const maxVolume = Math.max(
-        ...bars.flatMap((bar) => bar.levels.map((level) => level.buy + level.sell)),
-        1,
-      );
-      const barsByTime = new Map(bars.map((bar) => [bar.time, bar]));
-      const candlesByTime = visibleCandles.map((candle, index) => ({
-        candle,
-        index,
-        x: chart.timeScale().timeToCoordinate(candle.time as UTCTimestamp),
-      })).filter((item): item is typeof item & { x: number } => item.x !== null);
-
-      if (!candlesByTime.length) {
-        context.fillStyle = "#8c98a9";
-        context.font = "11px sans-serif";
-        context.fillText("Waiting for footprint trades", 14, 22);
-        return;
-      }
-
-      candlesByTime.forEach(({ candle, index, x }) => {
-        const nextX = candlesByTime[index + 1]?.x;
-        const previousX = candlesByTime[index - 1]?.x;
-        const columnWidth = Math.max(
-          18,
-          Math.min(56, Math.abs((nextX ?? x + (x - (previousX ?? x - 24))) - x) * 0.82),
-        );
-        const left = x - columnWidth / 2;
-        const footprint = barsByTime.get(candle.time);
-        if (!footprint) return;
-        const signals = analyzeFootprintBarSignals(
-          footprint,
-          candle,
-          minImbalanceVolume,
-          imbalanceRatio,
-        );
-
-        const rows = new Map<number, { buy: number; sell: number }>();
-        footprint.levels.forEach((level) => {
-          const row = Math.max(
-            0,
-            Math.min(rowCount - 1, Math.floor(((level.price - minPrice) / priceRange) * rowCount)),
-          );
-          const totals = rows.get(row) ?? { buy: 0, sell: 0 };
-          totals.buy += level.buy;
-          totals.sell += level.sell;
-          rows.set(row, totals);
-        });
-
-        const analyzedRows = analyzeFootprintRows(
-          Array.from({ length: rowCount }, (_, row) => ({
-            row,
-            buy: rows.get(row)?.buy ?? 0,
-            sell: rows.get(row)?.sell ?? 0,
-          })),
-          imbalanceRatio,
-          minImbalanceVolume,
-          minStackedLevels,
-          imbalanceMode,
-        );
-        const maxDelta = Math.max(
-          ...analyzedRows.map((row) => Math.abs(row.buy - row.sell)),
-          1,
-        );
-
-        analyzedRows.forEach(({ row, buy, sell, poc, imbalance, stacked }) => {
-          const volume = buy + sell;
-          if (volume === 0) return;
-          const price = minPrice + ((row + 0.5) / rowCount) * priceRange;
-          const y = series.priceToCoordinate(price);
-          if (y === null || y < 0 || y > plotHeight) return;
-          const nextPrice = price + priceStep;
-          const nextY = series.priceToCoordinate(nextPrice);
-          const cellHeight = Math.max(8, Math.min(16, Math.abs((nextY ?? y - 10) - y) - 1));
-          const halfWidth = Math.max(8, (columnWidth - 3) / 2);
-          const volumeIntensity = Math.sqrt(volume / maxVolume);
-          const alpha = 0.2 + volumeIntensity * 0.58;
-          const delta = buy - sell;
-          context.fillStyle = "#f0f3f7";
-          context.font = `${Math.max(6, Math.min(8, columnWidth / 7))}px Consolas, monospace`;
-          context.textAlign = "center";
-          context.textBaseline = "middle";
-          if (mode === "delta") {
-            const deltaAlpha = 0.22 + Math.sqrt(Math.abs(delta) / maxDelta) * 0.62;
-            context.fillStyle =
-              delta >= 0
-                ? `rgba(29, 160, 111, ${deltaAlpha})`
-                : `rgba(211, 69, 88, ${deltaAlpha})`;
-            context.fillRect(left, y - cellHeight / 2, columnWidth, cellHeight);
-            context.fillStyle = "#f0f3f7";
-            context.fillText(`${delta > 0 ? "+" : ""}${compactVolume(delta)}`, x, y, columnWidth - 2);
-          } else if (mode === "volume") {
-            context.fillStyle = `rgba(91, 145, 211, ${alpha})`;
-            context.fillRect(left, y - cellHeight / 2, columnWidth, cellHeight);
-            context.fillStyle = "#f0f3f7";
-            context.fillText(compactVolume(volume), x, y, columnWidth - 2);
-          } else {
-            context.fillStyle = `rgba(211, 69, 88, ${alpha})`;
-            context.fillRect(left, y - cellHeight / 2, halfWidth, cellHeight);
-            context.fillStyle = `rgba(29, 160, 111, ${alpha})`;
-            context.fillRect(left + halfWidth + 2, y - cellHeight / 2, halfWidth, cellHeight);
-            context.strokeStyle = "rgba(8, 11, 16, 0.85)";
-            context.lineWidth = 1;
-            context.strokeRect(left, y - cellHeight / 2, halfWidth, cellHeight);
-            context.strokeRect(left + halfWidth + 2, y - cellHeight / 2, halfWidth, cellHeight);
-            context.fillStyle = "#f0f3f7";
-            context.fillText(compactVolume(sell), left + halfWidth / 2, y, halfWidth - 1);
-            context.fillText(compactVolume(buy), left + halfWidth + 2 + halfWidth / 2, y, halfWidth - 1);
-          }
-
-          if (showPoc && poc) {
-            context.strokeStyle = "#f5c451";
-            context.lineWidth = 1.5;
-            context.strokeRect(left, y - cellHeight / 2, columnWidth, cellHeight);
-          }
-
-          if (mode === "pro" && showImbalance && imbalance) {
-            const highlightWidth = mode === "pro" ? halfWidth : columnWidth;
-            const highlightX =
-              mode === "pro" && imbalance === "buy" ? left + halfWidth + 2 : left;
-            context.strokeStyle =
-              imbalance === "buy" ? "#82e6bc" : "#ff9ba7";
-            context.lineWidth = stacked ? 2 : 1.5;
-            context.strokeRect(
-              highlightX,
-              y - cellHeight / 2,
-              highlightWidth,
-              cellHeight,
-            );
-            if (stacked) {
-              context.fillStyle = imbalance === "buy" ? "#82e6bc" : "#ff9ba7";
-              context.font = "7px Consolas, monospace";
-              context.textAlign = "right";
-              context.fillText("×", left + columnWidth - 1, y - cellHeight / 2 + 3);
-              context.textAlign = "center";
-            }
-          }
-        });
-
-        let highOffset = -8;
-        let lowOffset = 8;
-        const drawSignal = (label: string, color: string, price: number, offset: number) => {
-          const priceY = series.priceToCoordinate(price as Parameters<typeof series.priceToCoordinate>[0]);
-          const y = Math.max(9, Math.min(plotHeight - 8, (priceY ?? plotHeight / 2) + offset));
-          context.font = "bold 7px Consolas, monospace";
-          const badgeWidth = context.measureText(label).width + 8;
-          const badgeX = Math.max(2, Math.min(width - badgeWidth - 2, x - badgeWidth / 2));
-          context.fillStyle = "rgba(8, 11, 16, 0.94)";
-          context.fillRect(badgeX, y - 6, badgeWidth, 12);
-          context.strokeStyle = color;
-          context.lineWidth = 1;
-          context.strokeRect(badgeX, y - 6, badgeWidth, 12);
-          context.fillStyle = color;
-          context.textAlign = "center";
-          context.textBaseline = "middle";
-          context.fillText(label, badgeX + badgeWidth / 2, y);
-        };
-        if (showAbsorption && signals.absorption) {
-          const atHigh = signals.absorption === "buy";
-          drawSignal(
-            signals.absorption === "buy" ? "ABS BUY" : "ABS SELL",
-            signals.absorption === "buy" ? "#8de1ff" : "#ffbc80",
-            atHigh ? candle.high : candle.low,
-            atHigh ? highOffset : lowOffset,
-          );
-          if (atHigh) highOffset -= 12;
-          else lowOffset += 12;
-        }
-        if (showExhaustion && signals.buyersExhausted) {
-          drawSignal("EXH BUY", "#f5c451", candle.high, highOffset);
-          highOffset -= 12;
-        }
-        if (showExhaustion && signals.sellersExhausted) {
-          drawSignal("EXH SELL", "#f5c451", candle.low, lowOffset);
-          lowOffset += 12;
-        }
-        if (showUnfinishedAuction && signals.unfinishedHigh) {
-          drawSignal("UA HIGH", "#d9a8ff", candle.high, highOffset);
-          highOffset -= 12;
-        }
-        if (showUnfinishedAuction && signals.unfinishedLow) {
-          drawSignal("UA LOW", "#d9a8ff", candle.low, lowOffset);
-          lowOffset += 12;
-        }
-      });
-    };
-
-    paint();
-    const resizeObserver = new ResizeObserver(paint);
-    resizeObserver.observe(container);
-    chart.timeScale().subscribeVisibleTimeRangeChange(paint);
-    return () => {
-      resizeObserver.disconnect();
-      chart.timeScale().unsubscribeVisibleTimeRangeChange(paint);
-    };
-  }, [
-    container,
-    chart,
-    series,
-    candles,
-    bars,
-    enabled,
-    mode,
-    showPoc,
-    showImbalance,
-    showAbsorption,
-    showExhaustion,
-    showUnfinishedAuction,
-    imbalanceRatio,
-    imbalanceMode,
-    minImbalanceVolume,
-    minStackedLevels,
-  ]);
-
-  return <canvas ref={canvasRef} className="footprint-overlay" aria-label={`Live ${mode} footprint chart`} />;
 }
 
 function VolumeBubbleOverlay({
@@ -568,106 +288,6 @@ function VolumeBubbleOverlay({
   return enabled ? (
     <canvas className="volume-bubble-overlay" ref={canvasRef} aria-label="Aggressive trade volume bubbles" />
   ) : null;
-}
-
-function FootprintTotals({ bars }: { bars: FootprintBar[] }) {
-  const visible = bars.slice(-18);
-  if (!visible.length) return null;
-
-  return (
-    <div className="footprint-totals" aria-label="Footprint totals by bar">
-      {[
-        { label: "VOL", value: (bar: FootprintBar) => bar.buy + bar.sell },
-        { label: "DELTA", value: (bar: FootprintBar) => bar.delta },
-        { label: "DELTA %", value: (bar: FootprintBar) => calculateDeltaPercentage(bar) },
-        {
-          label: "BUY %",
-          value: (bar: FootprintBar) =>
-            bar.buy + bar.sell === 0 ? 0 : (bar.buy / (bar.buy + bar.sell)) * 100,
-        },
-      ].map((row) => (
-        <div
-          className="footprint-total-row"
-          key={row.label}
-          style={{ gridTemplateColumns: `34px repeat(${visible.length}, minmax(0, 1fr))` }}
-        >
-          <strong>{row.label}</strong>
-          {visible.map((bar) => {
-            const value = row.value(bar);
-            return (
-              <span
-                className={
-                  row.label === "DELTA" || row.label === "DELTA %"
-                    ? (value >= 0 ? "bid-text" : "ask-text")
-                    : ""
-                }
-                key={`${row.label}-${bar.time}`}
-                title={new Date(bar.time * 1000).toLocaleString()}
-              >
-                {row.label === "BUY %"
-                  ? `${value.toFixed(0)}%`
-                  : row.label === "DELTA %"
-                    ? `${value > 0 ? "+" : ""}${value.toFixed(1)}%`
-                    : compactVolume(value)}
-              </span>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function FootprintDeltaPanel({ bars }: { bars: FootprintBar[] }) {
-  const visible = bars.slice(-48);
-  if (!visible.length) return null;
-
-  const cumulative: number[] = [];
-  visible.reduce((total, bar) => {
-    const next = total + bar.delta;
-    cumulative.push(next);
-    return next;
-  }, 0);
-  const minCvd = Math.min(...cumulative);
-  const maxCvd = Math.max(...cumulative);
-  const cvdRange = Math.max(maxCvd - minCvd, 1);
-  const maxDelta = Math.max(...visible.map((bar) => Math.abs(bar.delta)), 1);
-  const slot = 1000 / visible.length;
-  const points = cumulative
-    .map((value, index) => {
-      const x = (index + 0.5) * slot;
-      const y = 45 - ((value - minCvd) / cvdRange) * 40;
-      return `${x},${y}`;
-    })
-    .join(" ");
-
-  return (
-    <div className="footprint-delta-panel" aria-label="Footprint delta and cumulative delta">
-      <div className="footprint-delta-heading">
-        <strong>DELTA / CVD</strong>
-        <span>VISIBLE CVD {compactVolume(cumulative[cumulative.length - 1])}</span>
-      </div>
-      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" role="img" aria-label="Delta histogram and cumulative delta line">
-        <line x1="0" x2="1000" y1="25" y2="25" stroke="#394454" strokeWidth="1" />
-        {visible.map((bar, index) => {
-          const barHeight = Math.max(1, (Math.abs(bar.delta) / maxDelta) * 20);
-          const x = (index + 0.5) * slot;
-          return (
-            <rect
-              key={bar.time}
-              x={x - Math.min(7, slot * 0.32)}
-              y={bar.delta >= 0 ? 25 - barHeight : 25}
-              width={Math.min(14, slot * 0.64)}
-              height={barHeight}
-              fill={bar.delta >= 0 ? "#29c98b" : "#f06678"}
-              opacity="0.76"
-            />
-          );
-        })}
-        <polyline points={points} fill="none" stroke="#f5c451" strokeWidth="2" />
-      </svg>
-    </div>
-  );
 }
 
 function LiquidityOverlay({
@@ -1195,8 +815,24 @@ function OpeningRangeOverlay({
   return enabled ? <canvas ref={canvasRef} className="orb-overlay" aria-label="Confirmed UTC opening range high and low" /> : null;
 }
 
-export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: PaperOrderIntent) => void }) {
-  const [mobilePanel, setMobilePanel] = useState<"chart" | "book" | "trades">("chart");
+export function LiveTradingChart({
+  marketTickers,
+  onMarketChange,
+  onOpenPaperTrading,
+  onPaperTrade,
+}: {
+  marketTickers: MarketTicker[];
+  onMarketChange: (market: Market) => void;
+  onOpenPaperTrading: () => void;
+  onPaperTrade: (intent: PaperOrderIntent) => void;
+}) {
+  const [mobilePanel, setMobilePanel] = useState<
+    "chart" | "markets" | "ticket" | "book" | "trades" | "positions"
+  >("chart");
+  const [orderPanelView, setOrderPanelView] = useState<"ticket" | "book" | "trades">("ticket");
+  const [bottomPanel, setBottomPanel] = useState<"positions" | "orders" | "history" | "assets">("positions");
+  const [watchlistSearch, setWatchlistSearch] = useState("");
+  const [ticketQuantity, setTicketQuantity] = useState("0.001");
   const [market, setMarket] = useState<Market>("spot");
   const [symbol, setSymbol] = useState("BTCUSDT");
   const [symbolInput, setSymbolInput] = useState("BTCUSDT");
@@ -1216,19 +852,6 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
   const [heatmapEnabled, setHeatmapEnabled] = useState(
     () => !window.matchMedia("(max-width: 650px)").matches,
   );
-  const [chartMode, setChartMode] = useState<"footprint" | "candles">("candles");
-  const [footprintMode, setFootprintMode] = useState<FootprintDisplayMode>("pro");
-  const [showPoc, setShowPoc] = useState(true);
-  const [showImbalance, setShowImbalance] = useState(true);
-  const [showDeltaPanel, setShowDeltaPanel] = useState(true);
-  const [showAbsorption, setShowAbsorption] = useState(false);
-  const [showExhaustion, setShowExhaustion] = useState(false);
-  const [showUnfinishedAuction, setShowUnfinishedAuction] = useState(false);
-  const [imbalanceRatio, setImbalanceRatio] = useState(3);
-  const [imbalanceMode, setImbalanceMode] =
-    useState<FootprintImbalanceMode>("diagonal");
-  const [minImbalanceVolume, setMinImbalanceVolume] = useState(0.01);
-  const [minStackedLevels, setMinStackedLevels] = useState(3);
   const [indicatorsOpen, setIndicatorsOpen] = useState(false);
   const [volumeBubblesEnabled, setVolumeBubblesEnabled] = useState(false);
   const [selectedIndicators, setSelectedIndicators] = useState<
@@ -1297,7 +920,6 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     top: number;
   } | null>(null);
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null);
-  const chartModeRef = useRef(chartMode);
   const chartTradesRef = useRef<Trade[]>([]);
   const lastTradeFeedUpdateRef = useRef(0);
   const candlesRef = useRef<Candle[]>([]);
@@ -1322,8 +944,8 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
   }, []);
 
   useEffect(() => {
-    chartModeRef.current = chartMode;
-  }, [chartMode]);
+    onMarketChange(market);
+  }, [market, onMarketChange]);
 
   useEffect(() => {
     chartTradesRef.current = [];
@@ -1386,6 +1008,27 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
     () => aggregateFootprintBars(flow?.analytics.footprint ?? [], interval),
     [flow?.analytics.footprint, interval],
   );
+  const latestFootprint = footprintBars[footprintBars.length - 1];
+  const bookImbalance = flow?.book.imbalance ?? null;
+  const buyDepthShare = bookImbalance === null
+    ? null
+    : Math.max(0, Math.min(100, (1 + bookImbalance) * 50));
+  const askLevels = (flow?.book.asks ?? []).slice(0, 16);
+  const bidLevels = (flow?.book.bids ?? []).slice(0, 16);
+  const maxBookSize = Math.max(
+    1,
+    ...[...askLevels, ...bidLevels].map(([, quantity]) => Number(quantity) || 0),
+  );
+  let cumulativeAskNotional = 0;
+  const askDepth = askLevels.map(([price, quantity]) => {
+    cumulativeAskNotional += Number(price) * Number(quantity);
+    return { price, quantity, total: cumulativeAskNotional };
+  });
+  let cumulativeBidNotional = 0;
+  const bidDepth = bidLevels.map(([price, quantity]) => {
+    cumulativeBidNotional += Number(price) * Number(quantity);
+    return { price, quantity, total: cumulativeBidNotional };
+  });
   const sessionProfile = useMemo(() => {
     if (!candles.length) return null;
     const latestTime = candles[candles.length - 1].time;
@@ -1561,19 +1204,8 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
 
   useEffect(() => {
     if (!chartReady || candles.length === 0) return;
-    if (chartModeRef.current === "footprint") {
-      chartRef.current?.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, candles.length - 30),
-        to: candles.length + 2,
-      });
-    } else {
-      chartRef.current?.timeScale().fitContent();
-    }
-  }, [chartMode, chartReady]);
-
-  useEffect(() => {
-    volumeSeriesRef.current?.applyOptions({ visible: chartMode === "candles" });
-  }, [chartMode, chartReady]);
+    chartRef.current?.timeScale().fitContent();
+  }, [chartReady, candles.length]);
 
   useEffect(() => {
     if (!chartHostRef.current) return;
@@ -1736,9 +1368,14 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
       ["SUPER_DOWN", "down"],
     ] as const).forEach(([name, direction]) => {
       const series = lines.get(name);
+      const isLatestDirection =
+        supertrendPoints[supertrendPoints.length - 1]?.direction === direction;
       series?.applyOptions({
         visible: selectedIndicators.SUPERTREND,
-        title: `Supertrend ${indicatorPeriods.SUPERTREND} ${supertrendMultiplier}`,
+        title: isLatestDirection
+          ? `Supertrend ${indicatorPeriods.SUPERTREND} ${supertrendMultiplier}`
+          : "",
+        lastValueVisible: selectedIndicators.SUPERTREND && isLatestDirection,
       });
       series?.setData(supertrendPoints.map((point) =>
         point.direction === direction
@@ -1973,14 +1610,7 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
       setCandles(loadedCandles);
       setSeriesData(loadedCandles);
       setHistoryExhausted(!hasOlderHistory);
-      if (chartModeRef.current === "footprint") {
-        timeScale?.setVisibleLogicalRange({
-          from: Math.max(0, loadedCandles.length - 30),
-          to: loadedCandles.length + 2,
-        });
-      } else {
-        timeScale?.fitContent();
-      }
+      timeScale?.fitContent();
       setStreamState("live");
     };
 
@@ -2400,9 +2030,22 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
   }
 
   const latestCandle = candles[candles.length - 1];
+  const tickerBySymbol = useMemo(
+    () => new Map(
+      marketTickers
+        .filter((ticker) => ticker.market === market)
+        .map((ticker) => [ticker.symbol, ticker]),
+    ),
+    [market, marketTickers],
+  );
+  const visibleWatchlistSymbols = symbolsByMarket[market].filter((item) =>
+    item.includes(watchlistSearch.trim().toUpperCase()),
+  );
   const chartRangeChange = latestCandle && candles.length > 1 && candles[0].close !== 0
     ? ((latestCandle.close - candles[0].close) / candles[0].close) * 100
     : null;
+  const ticketPrice = latestCandle?.close ?? 0;
+  const ticketNotional = Number(ticketQuantity) * ticketPrice;
 
   return (
     <main className="live-terminal">
@@ -2552,22 +2195,6 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
         </div>
         <div className="chart-options">
           <label><input type="checkbox" checked={heatmapEnabled} onChange={(event) => setHeatmapEnabled(event.target.checked)} /> Liquidity</label>
-          <div className="chart-mode-toggle" role="group" aria-label="Chart type">
-            <button
-              className={chartMode === "footprint" ? "active" : ""}
-              onClick={() => setChartMode("footprint")}
-              type="button"
-            >
-              Footprint
-            </button>
-            <button
-              className={chartMode === "candles" ? "active" : ""}
-              onClick={() => setChartMode("candles")}
-              type="button"
-            >
-              Candles
-            </button>
-          </div>
           <div className="indicator-control">
             <button
               ref={indicatorButtonRef}
@@ -2797,112 +2424,26 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
         </div>
       </div>
 
-      {chartMode === "footprint" && (
-        <div className="footprint-toolbar" aria-label="Footprint controls">
-          <div className="footprint-mode-toggle" role="group" aria-label="Footprint calculation mode">
-            {([
-              ["bid-ask", "Bid×Ask"],
-              ["delta", "Delta"],
-              ["volume", "Volume"],
-              ["pro", "Pro"],
-            ] as Array<[FootprintDisplayMode, string]>).map(([mode, label]) => (
-              <button
-                aria-pressed={footprintMode === mode}
-                className={footprintMode === mode ? "active" : ""}
-                key={mode}
-                onClick={() => setFootprintMode(mode)}
-                type="button"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <label className="footprint-option">
-            <input type="checkbox" checked={showPoc} onChange={(event) => setShowPoc(event.target.checked)} />
-            POC
-          </label>
-          <label className="footprint-option" title="Diagonal and stacked imbalance highlights in Pro mode">
-            <input type="checkbox" checked={showImbalance} onChange={(event) => setShowImbalance(event.target.checked)} />
-            Imbalance
-          </label>
-          <label className="footprint-config footprint-imbalance-mode" title="Compare imbalance at the same or adjacent price levels">
-            <span>Compare</span>
-            <select
-              aria-label="Imbalance comparison mode"
-              value={imbalanceMode}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (value === "diagonal" || value === "horizontal" || value === "both") {
-                  setImbalanceMode(value);
-                }
-              }}
-            >
-              <option value="diagonal">Diagonal</option>
-              <option value="horizontal">Horizontal</option>
-              <option value="both">Both</option>
-            </select>
-          </label>
-          <label className="footprint-option">
-            <input type="checkbox" checked={showDeltaPanel} onChange={(event) => setShowDeltaPanel(event.target.checked)} />
-            CVD
-          </label>
-          <label className="footprint-option" title="Candidate: dominant aggressive volume with price closing against that side">
-            <input type="checkbox" checked={showAbsorption} onChange={(event) => setShowAbsorption(event.target.checked)} />
-            Absorption
-          </label>
-          <label className="footprint-option" title="Candidate: weak aggressive volume at the bar's high or low">
-            <input type="checkbox" checked={showExhaustion} onChange={(event) => setShowExhaustion(event.target.checked)} />
-            Exhaustion
-          </label>
-          <label className="footprint-option" title="Candidate: both buy and sell volume traded at the bar's high or low">
-            <input type="checkbox" checked={showUnfinishedAuction} onChange={(event) => setShowUnfinishedAuction(event.target.checked)} />
-            Auction
-          </label>
-          <label className="footprint-config" title="Diagonal imbalance ratio">
-            <span>×</span>
-            <select
-              aria-label="Imbalance ratio"
-              value={imbalanceRatio}
-              onChange={(event) => setImbalanceRatio(Number(event.target.value))}
-            >
-              {[2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}×</option>)}
-            </select>
-          </label>
-          <label className="footprint-config" title="Minimum volume for imbalance">
-            <span>Min</span>
-            <input
-              aria-label="Minimum imbalance volume"
-              type="number"
-              min="0"
-              step="0.001"
-              value={minImbalanceVolume}
-              onChange={(event) => setMinImbalanceVolume(Math.max(0, Number(event.target.value) || 0))}
-            />
-          </label>
-          <label className="footprint-config" title="Consecutive levels to mark as stacked">
-            <span>Stack</span>
-            <select
-              aria-label="Minimum stacked levels"
-              value={minStackedLevels}
-              onChange={(event) => setMinStackedLevels(Number(event.target.value))}
-            >
-              {[2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}
-            </select>
-          </label>
-        </div>
-      )}
-
       <nav className="mobile-terminal-tabs" aria-label="Trading panels">
         {([
+          { panel: "markets", label: "Markets" },
           { panel: "chart", label: "Chart" },
-          { panel: "book", label: "Order Book" },
+          { panel: "ticket", label: "Trade" },
+          { panel: "book", label: "Book" },
           { panel: "trades", label: "Trades" },
+          { panel: "positions", label: "Positions" },
         ] as const).map((item) => (
           <button
             aria-pressed={mobilePanel === item.panel}
             className={mobilePanel === item.panel ? "active" : ""}
             key={item.panel}
-            onClick={() => setMobilePanel(item.panel)}
+            onClick={() => {
+              setMobilePanel(item.panel);
+              if (item.panel === "ticket" || item.panel === "book" || item.panel === "trades") {
+                setOrderPanelView(item.panel);
+              }
+              if (item.panel === "positions") setBottomPanel("positions");
+            }}
             type="button"
           >
             {item.label}
@@ -2910,6 +2451,54 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
         ))}
       </nav>
       <section className={`terminal-grid mobile-panel-${mobilePanel}`}>
+        <aside className="terminal-watchlist">
+          <div className="terminal-panel-heading">
+            <span>MARKET WATCH</span>
+            <small>{market === "spot" ? "SPOT" : "USD-M"}</small>
+          </div>
+          <label className="watchlist-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              aria-label="Search instruments"
+              placeholder="Search instruments"
+              value={watchlistSearch}
+              onChange={(event) => setWatchlistSearch(event.target.value)}
+            />
+          </label>
+          <div className="watchlist-columns"><span>SYMBOL</span><span>LAST</span><span>24H</span></div>
+          <div className="watchlist-items">
+            {visibleWatchlistSymbols.map((item) => {
+              const ticker = tickerBySymbol.get(item);
+              const change = Number(ticker?.price_change_percent ?? 0);
+              return (
+                <button
+                  aria-current={symbol === item ? "true" : undefined}
+                  className={`watchlist-item${symbol === item ? " active" : ""}`}
+                  key={item}
+                  onClick={() => {
+                    setSymbol(item);
+                    setSymbolInput(item);
+                  }}
+                  type="button"
+                >
+                  <strong>{item.replace(/USDT$/, "/USDT")}</strong>
+                  <span>{dataSource === "binance" && ticker ? number(ticker.last_price, 4) : "--"}</span>
+                  <b className={change >= 0 ? "flow-buy" : "flow-sell"}>
+                    {dataSource === "binance" && ticker
+                      ? `${change >= 0 ? "+" : ""}${number(change, 2)}%`
+                      : "--"}
+                  </b>
+                </button>
+              );
+            })}
+            {!visibleWatchlistSymbols.length && <p className="watchlist-empty">No matching instruments</p>}
+          </div>
+          <div className="watchlist-feed">
+            <i className={streamState === "live" ? "live-dot" : "idle-dot"} />
+            {dataSource === "binance" ? "Public market feed" : "Broker feed selected"}
+          </div>
+        </aside>
+        <div className="terminal-center-column">
         <section className="terminal-chart-column">
           <div className="chart-symbol-strip">
             <strong>{symbol}</strong>
@@ -2920,6 +2509,32 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               {flow?.book.synced ? "DEPTH SYNCED" : "DEPTH SYNCING"}
             </span>
             <span className="chart-current-price">{candles.length ? number(candles[candles.length - 1].close, 4) : "--"}</span>
+          </div>
+          <div className="flow-summary" aria-label="Live order flow summary">
+            <div className="flow-summary-item">
+              <span>BAR DELTA</span>
+              <strong className={latestFootprint ? latestFootprint.delta >= 0 ? "flow-buy" : "flow-sell" : ""}>
+                {latestFootprint ? `${latestFootprint.delta > 0 ? "+" : ""}${number(latestFootprint.delta, 3)}` : "--"}
+              </strong>
+              <small>{latestFootprint ? `${calculateDeltaPercentage(latestFootprint).toFixed(1)}% of volume` : "Waiting for trades"}</small>
+            </div>
+            <div className="flow-summary-item">
+              <span>CUMULATIVE DELTA</span>
+              <strong className={Number(flow?.analytics.cvd ?? 0) >= 0 ? "flow-buy" : "flow-sell"}>
+                {flow ? number(flow.analytics.cvd, 3) : "--"}
+              </strong>
+              <small>Session trade flow</small>
+            </div>
+            <div className="flow-summary-item">
+              <span>BOOK BALANCE</span>
+              <strong>{buyDepthShare === null ? "--" : `BID ${buyDepthShare.toFixed(0)}%`}</strong>
+              <small>{buyDepthShare === null ? "Depth unavailable" : `ASK ${(100 - buyDepthShare).toFixed(0)}%`}</small>
+            </div>
+            <div className="flow-summary-item">
+              <span>VWAP</span>
+              <strong>{flow ? number(flow.analytics.vwap, 4) : "--"}</strong>
+              <small>Session weighted average</small>
+            </div>
           </div>
           <div
             className={`terminal-chart-host${frvpSelecting || anchoredSelecting ? " frvp-selecting" : ""}`}
@@ -2991,35 +2606,14 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
                 </>
               )}
             </aside>
-            {chartMode === "footprint" ? (
-              <FootprintOverlay
-                container={chartHost}
-                chart={chartRef.current}
-                series={candleSeriesRef.current}
-                candles={candles}
-                bars={footprintBars}
-                enabled={candles.length > 0}
-                mode={footprintMode}
-                showPoc={showPoc}
-                showImbalance={showImbalance}
-                showAbsorption={showAbsorption}
-                showExhaustion={showExhaustion}
-                showUnfinishedAuction={showUnfinishedAuction}
-                imbalanceRatio={imbalanceRatio}
-                imbalanceMode={imbalanceMode}
-                minImbalanceVolume={minImbalanceVolume}
-                minStackedLevels={minStackedLevels}
-              />
-            ) : (
-              <LiquidityOverlay
-                container={chartHost}
-                chart={chartRef.current}
-                series={candleSeriesRef.current}
-                frames={flow?.liquidity.history ?? []}
-                enabled={heatmapEnabled}
-                interval={interval}
-              />
-            )}
+            <LiquidityOverlay
+              container={chartHost}
+              chart={chartRef.current}
+              series={candleSeriesRef.current}
+              frames={flow?.liquidity.history ?? []}
+              enabled={heatmapEnabled}
+              interval={interval}
+            />
             <VolumeBubbleOverlay
               container={chartHost}
               chart={chartRef.current}
@@ -3089,10 +2683,6 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               period={indicatorPeriods.RSI}
             />
           )}
-          {chartMode === "footprint" && <FootprintTotals bars={footprintBars} />}
-          {chartMode === "footprint" && showDeltaPanel && (
-            <FootprintDeltaPanel bars={footprintBars} />
-          )}
           <div className="chart-statusbar">
             <span>O {candles.length ? number(candles[candles.length - 1].open, 4) : "--"}</span>
             <span>H {candles.length ? number(candles[candles.length - 1].high, 4) : "--"}</span>
@@ -3114,8 +2704,125 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
             </span>
           </div>
         </section>
+        <section className="terminal-bottom">
+          <nav className="terminal-bottom-tabs" aria-label="Account panels">
+            {([
+              { id: "positions", label: "Positions (0)" },
+              { id: "orders", label: "Pending Orders (0)" },
+              { id: "history", label: "Order History" },
+              { id: "assets", label: "Assets" },
+            ] as const).map((item) => (
+              <button
+                aria-pressed={bottomPanel === item.id}
+                className={bottomPanel === item.id ? "active" : ""}
+                key={item.id}
+                onClick={() => setBottomPanel(item.id)}
+                type="button"
+              >
+                {item.label}
+              </button>
+            ))}
+            <span className="terminal-bottom-mode">PAPER ACCOUNT · NO LIVE ORDERS</span>
+          </nav>
+          <div className="terminal-bottom-content">
+            {bottomPanel === "positions" ? (
+              <div className="terminal-empty-account">
+                <span aria-hidden="true">◇</span>
+                <strong>No live positions</strong>
+                <p>Public market data is read-only. Use paper trading to simulate orders.</p>
+                <button type="button" onClick={onOpenPaperTrading}>Open paper account</button>
+              </div>
+            ) : bottomPanel === "assets" ? (
+              <div className="terminal-account-summary">
+                <strong>Paper account</strong>
+                <span>Balance and equity are available in your paper trading workspace.</span>
+                <button type="button" onClick={onOpenPaperTrading}>View account &amp; risk</button>
+              </div>
+            ) : (
+              <div className="terminal-empty-account">
+                <span aria-hidden="true">◇</span>
+                <strong>{bottomPanel === "orders" ? "No pending live orders" : "No live order history"}</strong>
+                <p>Live execution is disabled for this public-data terminal.</p>
+              </div>
+            )}
+          </div>
+        </section>
+        </div>
 
         <aside className="terminal-right">
+          <section className="terminal-order-ticket">
+            <div className="ticket-side-toggle" aria-label="Order side">
+              <button className="ticket-sell" type="button" onClick={() => onPaperTrade({
+                market,
+                symbol,
+                side: "SELL",
+                quantity: ticketQuantity,
+              })} disabled={dataSource !== "binance" || !ticketPrice || !Number(ticketQuantity)}>
+                Sell <strong>{ticketPrice ? number(ticketPrice, 4) : "--"}</strong>
+              </button>
+              <button className="ticket-buy" type="button" onClick={() => onPaperTrade({
+                market,
+                symbol,
+                side: "BUY",
+                quantity: ticketQuantity,
+              })} disabled={dataSource !== "binance" || !ticketPrice || !Number(ticketQuantity)}>
+                Buy <strong>{ticketPrice ? number(ticketPrice, 4) : "--"}</strong>
+              </button>
+            </div>
+            <div className="ticket-panel-tabs" aria-label="Order panel">
+              {([
+                { id: "ticket", label: "Market" },
+                { id: "book", label: "Book" },
+                { id: "trades", label: "Trades" },
+              ] as const).map((item) => (
+                <button
+                  aria-pressed={orderPanelView === item.id}
+                  className={orderPanelView === item.id ? "active" : ""}
+                  key={item.id}
+                  onClick={() => setOrderPanelView(item.id)}
+                  type="button"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {orderPanelView === "ticket" ? (
+              <div className="ticket-fields">
+                <div className="ticket-mode-row">
+                  <strong>Market order</strong>
+                  <span>Paper only</span>
+                </div>
+                <label>Quantity ({symbol.replace(/USDT$/, "")})
+                  <input
+                    aria-label="Paper order quantity"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={ticketQuantity}
+                    onChange={(event) => setTicketQuantity(event.target.value)}
+                  />
+                </label>
+                <div className="ticket-quantity-presets">
+                  {["0.001", "0.01", "0.1", "1"].map((amount) => (
+                    <button
+                      className={ticketQuantity === amount ? "active" : ""}
+                      key={amount}
+                      onClick={() => setTicketQuantity(amount)}
+                      type="button"
+                    >
+                      {amount}
+                    </button>
+                  ))}
+                </div>
+                <div className="ticket-summary-row"><span>Est. notional</span><strong>{ticketNotional > 0 ? `${number(ticketNotional, 2)} USDT` : "--"}</strong></div>
+                <div className="ticket-summary-row"><span>Execution</span><strong>Simulated only</strong></div>
+                {dataSource === "binance" ? (
+                  <p className="ticket-note">Buy or sell opens a prefilled paper order for review. No live order is sent.</p>
+                ) : (
+                  <p className="ticket-note">Live broker execution is unavailable. Switch to Binance public data to use paper orders.</p>
+                )}
+              </div>
+            ) : orderPanelView === "book" ? (
           <section className="terminal-book">
             <div className="terminal-panel-heading">
               <span>ORDER BOOK</span>
@@ -3123,10 +2830,10 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
             </div>
             <div className="book-head"><span>PRICE</span><span>SIZE</span><span>TOTAL</span></div>
             <div className="book-asks">
-              {(flow?.book.asks ?? []).slice(0, 16).reverse().map(([price, quantity]) => (
+              {askDepth.slice().reverse().map(({ price, quantity, total }) => (
                 <div className="terminal-book-row ask" key={`ask-${price}`}>
-                  <i style={{ width: `${Math.min(100, Number(quantity) * 15)}%` }} />
-                  <span>{number(price, 2)}</span><span>{number(quantity, 4)}</span><span>{number(Number(price) * Number(quantity), 1)}</span>
+                  <i style={{ width: `${Math.max(2, Number(quantity) / maxBookSize * 100)}%` }} />
+                  <span>{number(price, profilePriceDigits(Number(price)))}</span><span>{number(quantity, 4)}</span><span>{number(total, 1)}</span>
                 </div>
               ))}
             </div>
@@ -3135,19 +2842,20 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
               <small>{spread === null ? "Spread --" : `Spread ${number(spread, 4)}`}</small>
             </div>
             <div className="book-bids">
-              {(flow?.book.bids ?? []).slice(0, 16).map(([price, quantity]) => (
+              {bidDepth.map(({ price, quantity, total }) => (
                 <div className="terminal-book-row bid" key={`bid-${price}`}>
-                  <i style={{ width: `${Math.min(100, Number(quantity) * 15)}%` }} />
-                  <span>{number(price, 2)}</span><span>{number(quantity, 4)}</span><span>{number(Number(price) * Number(quantity), 1)}</span>
+                  <i style={{ width: `${Math.max(2, Number(quantity) / maxBookSize * 100)}%` }} />
+                  <span>{number(price, profilePriceDigits(Number(price)))}</span><span>{number(quantity, 4)}</span><span>{number(total, 1)}</span>
                 </div>
               ))}
             </div>
             <div className="book-imbalance">
-              <span>BUY {number(Math.max(0, flow?.book.imbalance ?? 0) * 100, 1)}%</span>
-              <i><b style={{ width: `${Math.max(0, Math.min(100, 50 + (flow?.book.imbalance ?? 0) * 50))}%` }} /></i>
-              <span>SELL {number(Math.max(0, -(flow?.book.imbalance ?? 0)) * 100, 1)}%</span>
+              <span>BUY {buyDepthShare === null ? "--" : `${buyDepthShare.toFixed(0)}%`}</span>
+              <i><b style={{ width: `${buyDepthShare ?? 50}%` }} /></i>
+              <span>SELL {buyDepthShare === null ? "--" : `${(100 - buyDepthShare).toFixed(0)}%`}</span>
             </div>
           </section>
+            ) : (
           <section className="terminal-trades">
             <div className="terminal-panel-heading">
               <span>RECENT TRADES</span>
@@ -3163,6 +2871,14 @@ export function LiveTradingChart({ onPaperTrade }: { onPaperTrade: (intent: Pape
                 </div>
               ))}
             </div>
+          </section>
+            )}
+          </section>
+          <section className="terminal-assets">
+            <div className="terminal-panel-heading"><span>ACCOUNT &amp; ASSETS</span><small>PAPER</small></div>
+            <div className="asset-line"><span>Equity</span><strong>Open paper account</strong></div>
+            <div className="asset-line"><span>Free margin</span><strong>Not available here</strong></div>
+            <button type="button" onClick={onOpenPaperTrading}>Account &amp; risk details <span aria-hidden="true">→</span></button>
           </section>
         </aside>
       </section>

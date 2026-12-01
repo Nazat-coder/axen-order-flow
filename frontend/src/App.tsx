@@ -16,7 +16,12 @@ type Health = {
 type Market = "spot" | "futures";
 type MarketSymbols = Record<Market, string[]>;
 type WorkspaceView = "market" | "order-flow" | "charts" | "automation" | "live-chart" | "paper" | "cfd";
-type PaperOrderIntent = { market: Market; symbol: string; side: "BUY" | "SELL" };
+type PaperOrderIntent = {
+  market: Market;
+  symbol: string;
+  side: "BUY" | "SELL";
+  quantity?: string;
+};
 
 type Ticker = {
   market: Market;
@@ -215,10 +220,18 @@ export function App() {
       </header>
 
       {view === "live-chart" ? (
-        <LiveTradingChart onPaperTrade={(intent) => {
-          setPaperOrderIntent(intent);
-          setView("paper");
-        }} />
+        <LiveTradingChart
+          marketTickers={Object.values(tickers)}
+          onMarketChange={setMarket}
+          onOpenPaperTrading={() => {
+            setPaperOrderIntent(null);
+            setView("paper");
+          }}
+          onPaperTrade={(intent) => {
+            setPaperOrderIntent(intent);
+            setView("paper");
+          }}
+        />
       ) : view === "cfd" ? (
         <CfdWorkspace />
       ) : view === "automation" ? (

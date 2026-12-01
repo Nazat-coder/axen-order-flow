@@ -307,7 +307,7 @@ function calculateATRValues(
   period: number,
 ): Array<number | null> {
   const values: Array<number | null> = Array(candles.length).fill(null);
-  if (!Number.isInteger(period) || period < 1 || candles.length <= period) return values;
+  if (!Number.isInteger(period) || period < 1 || candles.length < period) return values;
   const trueRanges = candles.map((candle, index) => {
     if (index === 0) return candle.high - candle.low;
     const previousClose = candles[index - 1].close;
@@ -317,9 +317,9 @@ function calculateATRValues(
       Math.abs(candle.low - previousClose),
     );
   });
-  let average = trueRanges.slice(1, period + 1).reduce((sum, value) => sum + value, 0) / period;
-  values[period] = average;
-  for (let index = period + 1; index < candles.length; index += 1) {
+  let average = trueRanges.slice(0, period).reduce((sum, value) => sum + value, 0) / period;
+  values[period - 1] = average;
+  for (let index = period; index < candles.length; index += 1) {
     average = (average * (period - 1) + trueRanges[index]) / period;
     values[index] = average;
   }
@@ -343,7 +343,7 @@ export function calculateSupertrend(
   const result: SupertrendPoint[] = [];
   let finalUpper: number | null = null;
   let finalLower: number | null = null;
-  let direction: "up" | "down" = "up";
+  let direction: "up" | "down" = "down";
   for (let index = 0; index < candles.length; index += 1) {
     const currentAtr = atr[index];
     if (currentAtr === null) continue;
@@ -354,21 +354,25 @@ export function calculateSupertrend(
     const previous = candles[index - 1];
     const previousUpper: number | null = finalUpper;
     const previousLower: number | null = finalLower;
-    finalUpper = previousUpper === null || basicUpper < previousUpper ||
+    if (previousUpper === null || previousLower === null) {
+      finalUpper = basicUpper;
+      finalLower = basicLower;
+      result.push({ time: candle.time, value: finalUpper, direction });
+      continue;
+    }
+
+    finalUpper = basicUpper < previousUpper ||
       (previous !== undefined && previous.close > previousUpper)
       ? basicUpper
       : previousUpper;
-    finalLower = previousLower === null || basicLower > previousLower ||
+    finalLower = basicLower > previousLower ||
       (previous !== undefined && previous.close < previousLower)
       ? basicLower
       : previousLower;
 
-    if (previousUpper !== null && previousLower !== null) {
-      if (direction === "down" && candle.close > previousUpper) direction = "up";
-      else if (direction === "up" && candle.close < previousLower) direction = "down";
-    }
+    if (direction === "down" && candle.close > finalUpper) direction = "up";
+    else if (direction === "up" && candle.close < finalLower) direction = "down";
     const value = direction === "up" ? finalLower : finalUpper;
-    if (value === null) continue;
     result.push({
       time: candle.time,
       value,

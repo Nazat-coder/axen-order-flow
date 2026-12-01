@@ -25,6 +25,26 @@ def test_capabilities_do_not_advertise_enabled_trading() -> None:
     assert payload["futures_trading"] == "disabled"
 
 
+def test_frontend_routes_serve_spa_and_assets(monkeypatch, tmp_path) -> None:
+    import app.main as main
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (tmp_path / "index.html").write_text("<main>preview</main>", encoding="utf-8")
+    (assets / "app.js").write_text("window.preview = true;", encoding="utf-8")
+    monkeypatch.setattr(main, "frontend_dist", tmp_path)
+
+    page = client.get("/app")
+    asset = client.get("/assets/app.js")
+    missing_api = client.get("/api/v1/not-found")
+
+    assert page.status_code == 200
+    assert page.text == "<main>preview</main>"
+    assert asset.status_code == 200
+    assert asset.text == "window.preview = true;"
+    assert missing_api.status_code == 404
+
+
 def test_ready_endpoint_reports_database() -> None:
     with TestClient(app) as test_client:
         response = test_client.get("/api/v1/ready")

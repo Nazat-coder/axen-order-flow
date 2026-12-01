@@ -1,12 +1,13 @@
-from datetime import UTC, datetime
+from collections import defaultdict
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from time import monotonic
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi import Request
-from fastapi.responses import JSONResponse
-from collections import defaultdict
-from time import monotonic
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -24,6 +25,7 @@ from app.routers.mt5 import router as mt5_router
 
 
 settings = get_settings()
+frontend_dist = Path(__file__).resolve().parents[2] / "frontend-dist"
 
 
 @asynccontextmanager
@@ -168,3 +170,18 @@ async def capabilities() -> dict:
         "ai_analytics": "transparent-rule-baseline",
         "database": "configured",
     }
+
+
+@app.get("/{path:path}", include_in_schema=False)
+async def serve_frontend(path: str) -> FileResponse:
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(status_code=404)
+
+    index_file = frontend_dist / "index.html"
+    if not index_file.is_file():
+        raise HTTPException(status_code=404)
+
+    requested_file = (frontend_dist / path).resolve()
+    if frontend_dist in requested_file.parents and requested_file.is_file():
+        return FileResponse(requested_file)
+    return FileResponse(index_file)
